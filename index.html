@@ -3,6 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f5f5f5">
+  <meta name="description" content="支持 EPUB / TXT 的本地阅读器，带划线、翻页与夜间模式。">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Ezra阅读器">
   <title>Ezra阅读器</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
@@ -126,7 +135,7 @@
     .txt-content {
       max-width: 720px;
       margin: 0 auto;
-      padding: 40px 36px 80px;
+      padding: 58px 36px 80px;
       font-family: Georgia, "Songti SC", "SimSun", serif;
       font-size: var(--reader-font-size, 18px);
       line-height: 1.9;
@@ -139,7 +148,7 @@
       height: 100%;
       max-width: none;
       margin: 0;
-      padding: 28px 36px;
+      padding: 46px 36px;
       column-gap: 72px;
       column-fill: auto;
       overflow: hidden;
@@ -1707,6 +1716,21 @@
         (doc.head || doc.documentElement).appendChild(style);
       }
       style.textContent = EPUB_SELECTION_CSS;
+    }
+
+    // 左上角章节名是悬浮层，为 EPUB 正文预留顶部间距，避免与章节名贴得过近
+    const EPUB_HUD_SPACING_CSS = 'body { padding-top: 18px !important; }';
+
+    function injectEpubHudSpacing(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      let style = doc.getElementById('ezra-hud-spacing');
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = 'ezra-hud-spacing';
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      style.textContent = EPUB_HUD_SPACING_CSS;
     }
 
     // EPUB 正文位于 iframe 内，需向章节文档注入深色样式，用 !important 覆盖书籍自带配色
@@ -3591,6 +3615,7 @@
         rendition.hooks.content.register(setupEpubPageInteractions);
         rendition.hooks.render.register(patchViewMarkRemoval);
         rendition.hooks.content.register(injectEpubSelectionStyle);
+        rendition.hooks.content.register(injectEpubHudSpacing);
         rendition.hooks.content.register(injectEpubTheme);
         rendition.hooks.content.register(setupEpubHighlightInteractions);
         rendition.hooks.content.register(setupEpubUnderlineLayer);
@@ -3684,6 +3709,16 @@
       currentRecord = null;
       showShelf();
     });
+
+    /* ---------------- PWA ---------------- */
+
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch((err) => {
+          console.warn('Service Worker 注册失败：' + (err && err.message ? err.message : err));
+        });
+      });
+    }
 
     loadShelf();
   </script>
