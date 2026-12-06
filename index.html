@@ -581,12 +581,53 @@
     .toc-item:disabled:hover { background: transparent; }
     /* 沉浸式阅读：信息层、触控菜单与设置面板 */
     #readerView { position: relative; }
-    #readerView main { padding: 0; }
+    /* 部分平板浏览器（华为/鸿蒙）对 flex 高度计算异常，显式撑满避免阅读区高度塌陷为 0 */
+    #readerView main {
+      padding: 0;
+      height: 100%;
+      min-height: 0;
+    }
     #readerView #viewer {
       max-width: none;
       border-radius: 0;
       box-shadow: none;
+      height: 100%;
+      min-height: 0;
     }
+    /* 打开失败时展示可读错误，避免只剩空白与占位文案 */
+    .reader-error {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      overflow: auto;
+    }
+    .reader-error-box {
+      max-width: 420px;
+      font-size: 14px;
+      line-height: 1.7;
+      color: #666;
+      text-align: center;
+    }
+    .reader-error-title {
+      margin-bottom: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      color: #333;
+    }
+    .reader-error-box p { margin: 6px 0; word-break: break-word; }
+    .reader-error-box button {
+      margin-top: 16px;
+      padding: 8px 18px;
+      font-family: inherit;
+      font-size: 14px;
+      color: #fff;
+      background: #2f6fed;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .reader-error-box button:hover { background: #2559c9; }
     .visually-hidden {
       position: absolute;
       width: 1px;
@@ -1128,6 +1169,35 @@
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error);
       });
+    }
+
+    // 兼容性：旧版华为/鸿蒙浏览器可能没有 Blob.prototype.arrayBuffer，
+    // 或者从 IndexedDB 取回的 Blob 对象不可用，这里统一用 FileReader 兜底读取
+    function readBlobWithFileReader(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('读取书籍失败'));
+        reader.readAsArrayBuffer(blob);
+      });
+    }
+
+    function blobToArrayBuffer(blob) {
+      if (!blob) return Promise.reject(new Error('书籍原始数据缺失，请删除后重新导入'));
+      if (typeof blob.arrayBuffer === 'function') {
+        let result = null;
+        try { result = blob.arrayBuffer(); } catch (err) { result = null; }
+        if (result && typeof result.then === 'function') {
+          return result.catch(() => readBlobWithFileReader(blob));
+        }
+      }
+      return readBlobWithFileReader(blob);
+    }
+
+    function readRecordBuffer(record) {
+      if (record && record.data) return Promise.resolve(record.data);
+      if (record && record.blob) return blobToArrayBuffer(record.blob);
+      return Promise.reject(new Error('书籍原始数据缺失，请删除后重新导入'));
     }
 
     /* ---------------- 书架 ---------------- */
@@ -3066,12 +3136,40 @@
         .finally(() => { pageBusy = false; });
     }
 
-    // 滑动手势判定阈值：横向位移超过 50px 且明显横向占优才翻页
-    const SWIPE_MIN_DISTANCE = 50;
+    // 滑动翻页判定：横向位移必须大于 60px，且横向大于纵向；
+    // 长按划词与已选中文字场景一律不翻页（不限制手势时长，保证快速滑动可用）
+    const SWIPE_MIN_DISTANCE = 60;
+    const MOUSE_IGNORE_AFTER_TOUCH_MS = 1000;
+
+    // 检查顶层文档与 EPUB 章节文档中是否存在非空选区；有选区时禁止翻页
+    function hasSelectedTextForSwipe() {
+      const hasSelection = (win) => {
+        try {
+          const selection = win.getSelection();
+          return !!(selection && !selection.isCollapsed && String(selection).trim());
+        } catch (err) {
+          return false;
+        }
+      };
+      if (hasSelection(window)) return true;
+      try {
+        if (rendition && typeof rendition.getContents === 'function') {
+          const contents = rendition.getContents() || [];
+          for (let i = 0; i < contents.length; i++) {
+            const win = contents[i] && contents[i].window;
+            if (win && hasSelection(win)) return true;
+          }
+        }
+      } catch (err) {
+        /* ignore */
+      }
+      return false;
+    }
 
     function attachSwipe(target, onSwipe) {
       let start = null;
       let dragCleanup = null;
+      let lastTouchAt = 0;
       const targetDoc = () => (
         target && target.nodeType === 9
           ? target
@@ -3082,77 +3180,64 @@
         dragCleanup();
         dragCleanup = null;
       };
-      const clearTargetSelection = () => {
-        try {
-          const selection = targetDoc().getSelection();
-          if (selection && !selection.isCollapsed) selection.removeAllRanges();
-        } catch (err) { /* ignore */ }
-      };
+      // 触屏浏览器会在触摸后补发一套鼠标事件，忽略它们避免重复处理
+      const isEmulatedMouse = () => Date.now() - lastTouchAt < MOUSE_IGNORE_AFTER_TOUCH_MS;
 
-      // 触摸滑动：限制手势时长，避免与长按选中文字（划线）冲突
       target.addEventListener('touchstart', (event) => {
+        lastTouchAt = Date.now();
         if (event.touches.length !== 1) { start = null; return; }
         start = {
           x: event.touches[0].clientX,
           y: event.touches[0].clientY,
-          time: Date.now(),
-          mouse: false,
-          swiping: false
+          mouse: false
         };
       }, { passive: true });
+
       target.addEventListener('touchend', (event) => {
-        if (!start || start.mouse) return;
-        const touch = event.changedTouches[0];
-        const dx = touch.clientX - start.x;
-        const dy = touch.clientY - start.y;
-        const elapsed = Date.now() - start.time;
+        lastTouchAt = Date.now();
+        if (!start || start.mouse) { start = null; return; }
+        const touch = event.changedTouches && event.changedTouches[0];
+        const dx = touch ? touch.clientX - start.x : 0;
+        const dy = touch ? touch.clientY - start.y : 0;
         start = null;
-        if (elapsed > 700) return;
-        if (Math.abs(dx) < SWIPE_MIN_DISTANCE || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-        // 向左滑（dx<0）下一页，向右滑上一页
+        // 1) 已选中文字（长按划词）时禁止翻页
+        if (hasSelectedTextForSwipe()) return;
+        // 2) 横向距离必须大于 60px，微小抖动不翻页
+        if (Math.abs(dx) <= SWIPE_MIN_DISTANCE) return;
+        // 3) 纵向位移大于横向时视为滚动，不翻页
+        if (Math.abs(dx) <= Math.abs(dy)) return;
         suppressClickUntil = Date.now() + 400;
         onSwipe(dx < 0 ? 1 : -1);
       }, { passive: true });
 
-      // 鼠标按住拖拽滑动（桌面端），仅在左右翻页模式下启用：
-      // 横向占优的拖拽判定为翻页并清除途中产生的选区，纵向/短距离拖拽保留原生文字选择
+      target.addEventListener('touchcancel', () => { start = null; }, { passive: true });
+
+      // 鼠标拖拽（桌面端），仅在左右翻页模式下启用；
+      // 文字选择优先：只要拖拽产生了选区就不翻页，也绝不清除选区
       target.addEventListener('mousedown', (event) => {
         if (event.button !== 0 || readMode !== 'page') return;
+        if (isEmulatedMouse()) return;
         endDrag();
         start = {
           x: event.clientX,
           y: event.clientY,
-          time: Date.now(),
-          mouse: true,
-          swiping: false
+          mouse: true
         };
         const dragDoc = targetDoc();
-        const onMove = (e) => {
-          if (!start || !start.mouse) return;
-          const dx = e.clientX - start.x;
-          const dy = e.clientY - start.y;
-          if (!start.swiping && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-            start.swiping = true;
-          }
-          if (start.swiping) clearTargetSelection();
-        };
         const onUp = (e) => {
           endDrag();
           if (!start || !start.mouse) return;
           const dx = e.clientX - start.x;
           const dy = e.clientY - start.y;
-          const swiping = start.swiping;
           start = null;
-          if (!swiping) return;
-          if (Math.abs(dx) < SWIPE_MIN_DISTANCE || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+          if (hasSelectedTextForSwipe()) return;
+          if (Math.abs(dx) <= SWIPE_MIN_DISTANCE || Math.abs(dx) <= Math.abs(dy)) return;
           suppressClickUntil = Date.now() + 400;
           onSwipe(dx < 0 ? 1 : -1);
         };
         dragCleanup = () => {
-          dragDoc.removeEventListener('mousemove', onMove);
           dragDoc.removeEventListener('mouseup', onUp);
         };
-        dragDoc.addEventListener('mousemove', onMove);
         dragDoc.addEventListener('mouseup', onUp);
       });
     }
@@ -3273,12 +3358,11 @@
       disposeBook();
       status.textContent = '正在加载…';
       try {
-        const buffer = await record.blob.arrayBuffer();
+        const buffer = await readRecordBuffer(record);
         await renderBook(record, buffer, restore);
       } catch (err) {
         console.error(err);
-        viewer.classList.add('empty');
-        status.textContent = '加载失败：' + (err && err.message ? err.message : err);
+        showReaderError(err);
       }
     }
 
@@ -3314,6 +3398,38 @@
       viewer.innerHTML = '';
       viewer.classList.remove('txt-mode', 'epub-mode', 'page-mode');
       viewer.classList.add('empty');
+    }
+
+    // 打开失败时给出可见提示，不再只显示空白占位文案（便于平板等设备定位问题）
+    function showReaderError(err) {
+      const message = err && err.message ? err.message : String(err || '未知错误');
+      disposeBook();
+      viewer.classList.remove('empty');
+      viewer.classList.add('reader-error');
+      const box = document.createElement('div');
+      box.className = 'reader-error-box';
+      const title = document.createElement('div');
+      title.className = 'reader-error-title';
+      title.textContent = '打开书籍失败';
+      const detail = document.createElement('p');
+      detail.textContent = message;
+      const hint = document.createElement('p');
+      hint.textContent = '可返回书架后删除该书并重新导入；若为 EPUB，请确认网络能正常加载解析库。';
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.textContent = '返回书架';
+      back.addEventListener('click', () => {
+        closeReaderMenus();
+        disposeBook();
+        currentRecord = null;
+        showShelf();
+      });
+      box.appendChild(title);
+      box.appendChild(detail);
+      box.appendChild(hint);
+      box.appendChild(back);
+      viewer.appendChild(box);
+      status.textContent = '加载失败：' + message;
     }
 
     // 左右翻页模式下，点击容器左右两侧或左右滑动翻页；点击中部切换沉浸式菜单
@@ -3388,12 +3504,11 @@
         highlights = loadHighlights(record.id);
         updateHlToggle();
         renderHighlightList();
-        const buffer = await record.blob.arrayBuffer();
+        const buffer = await readRecordBuffer(record);
         await renderBook(record, buffer, null);
       } catch (err) {
         console.error(err);
-        viewer.classList.add('empty');
-        status.textContent = '加载失败：' + (err && err.message ? err.message : err);
+        showReaderError(err);
       }
     }
 
@@ -3402,8 +3517,53 @@
       return items.some((item) => item.href === href);
     }
 
+    // CDN 兜底：平板网络环境可能拦截首个 CDN，导致 epub.js / JSZip 全局缺失，
+    // 点击 EPUB 时抛错白屏。这里在打开 EPUB 前按顺序尝试备用源。
+    const EPUB_LIB_SOURCES = {
+      JSZip: [
+        'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+        'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js'
+      ],
+      ePub: [
+        'https://unpkg.com/epubjs@0.3.93/dist/epub.min.js',
+        'https://cdnjs.cloudflare.com/ajax/libs/epub.js/0.3.93/epub.min.js'
+      ]
+    };
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('无法加载 ' + src));
+        document.head.appendChild(script);
+      });
+    }
+
+    async function ensureGlobal(name, sources) {
+      if (typeof window[name] === 'function') return;
+      for (let i = 0; i < sources.length; i++) {
+        try {
+          await loadScript(sources[i]);
+          if (typeof window[name] === 'function') return;
+        } catch (err) {
+          /* 尝试下一个备用源 */
+        }
+      }
+      throw new Error(name === 'ePub'
+        ? 'EPUB 解析库加载失败，请检查网络后重试'
+        : 'JSZip 加载失败，请检查网络后重试');
+    }
+
+    async function ensureEpubEngines() {
+      await ensureGlobal('JSZip', EPUB_LIB_SOURCES.JSZip);
+      await ensureGlobal('ePub', EPUB_LIB_SOURCES.ePub);
+    }
+
     async function renderBook(record, buffer, restore) {
       if (record.type === 'epub') {
+        await ensureEpubEngines();
         book = ePub(buffer);
         viewer.classList.add('epub-mode');
         viewer.classList.remove('txt-mode');
