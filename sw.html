@@ -1,0 +1,3726 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f5f5f5">
+  <meta name="description" content="支持 EPUB / TXT 的本地阅读器，带划线、翻页与夜间模式。">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Ezra阅读器">
+  <title>Ezra阅读器</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      margin: 0;
+    }
+    body {
+      font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: #f5f5f5;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* 去掉浏览器默认的蓝色选中背景，只保留极浅底色 */
+    ::selection {
+      background-color: rgba(47, 111, 237, 0.08);
+      color: inherit;
+    }
+    ::-moz-selection {
+      background-color: rgba(47, 111, 237, 0.08);
+      color: inherit;
+    }
+    .view {
+      display: none;
+      height: 100%;
+      flex-direction: column;
+    }
+    .view.active { display: flex; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: #fff;
+      border-bottom: 1px solid #e5e5e5;
+      flex-shrink: 0;
+    }
+    header button {
+      padding: 7px 14px;
+      font-size: 14px;
+      color: #fff;
+      background: #2f6fed;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    header button:hover { background: #2559c9; }
+    header button.secondary {
+      color: #444;
+      background: #fff;
+      border: 1px solid #d5d5d5;
+    }
+    header button.secondary:hover { background: #f2f2f2; }
+    header button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    header button:disabled:hover { background: #2559c9; }
+    header button.secondary:disabled:hover { background: #fff; }
+    .status {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: 13px;
+      color: #888;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      justify-content: center;
+      padding: 16px;
+      overflow: hidden;
+    }
+    #viewer {
+      flex: 1 1 auto;
+      width: 100%;
+      max-width: 860px;
+      min-height: 0;
+      background: #fff;
+      border-radius: 8px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+      overflow: hidden;
+    }
+    #viewer.empty::after {
+      content: "从书架选择一本书开始阅读";
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      color: #bbb;
+      font-size: 14px;
+    }
+    #viewer.epub-mode,
+    #viewer.txt-mode {
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+    }
+    #viewer.epub-mode .epub-container { overflow: visible; }
+    #viewer.page-mode {
+      position: relative;
+      overflow: hidden;
+      width: 100%;
+      max-width: 800px;
+    }
+    .page-hit {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 15%;
+      z-index: 5;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .page-hit.left { left: 0; }
+    .page-hit.right { right: 0; }
+    .txt-content {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 58px 36px 80px;
+      font-family: Georgia, "Songti SC", "SimSun", serif;
+      font-size: var(--reader-font-size, 18px);
+      line-height: 1.9;
+      color: #333;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .txt-content.paged {
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      margin: 0;
+      padding: 46px 36px;
+      column-gap: 72px;
+      column-fill: auto;
+      overflow: hidden;
+    }
+    .shelf-main {
+      display: block;
+      overflow-y: auto;
+      padding: 24px 20px 60px;
+    }
+    .shelf {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 22px;
+      max-width: 1000px;
+      margin: 0 auto;
+    }
+    .book-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 0;
+      font: inherit;
+      text-align: left;
+      background: none;
+      border: none;
+      cursor: pointer;
+    }
+    .book-cover {
+      position: relative;
+      aspect-ratio: 3 / 4;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 2px;
+      color: #fff;
+      background: linear-gradient(135deg, #4b7bec, #2f6fed);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .book-cover.txt { background: linear-gradient(135deg, #f0a04b, #d98324); }
+    .book-card:hover .book-cover {
+      transform: translateY(-4px);
+      box-shadow: 0 10px 22px rgba(0, 0, 0, 0.22);
+    }
+    .book-title {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      font-size: 14px;
+      line-height: 1.4;
+      color: #333;
+      word-break: break-all;
+    }
+    .shelf-empty {
+      max-width: 1000px;
+      margin: 60px auto;
+      text-align: center;
+      font-size: 14px;
+      color: #aaa;
+    }
+    /* 书架搜索 */
+    .shelf-header {
+      position: relative;
+      z-index: 20;
+    }
+    header button.icon-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 34px;
+      padding: 0;
+      color: #555;
+      background: #fff;
+      border: 1px solid #d5d5d5;
+      border-radius: 8px;
+    }
+    header button.icon-btn:hover { background: #f2f2f2; }
+    header button.icon-btn.active {
+      color: #fff;
+      background: #2f6fed;
+      border-color: #2f6fed;
+    }
+    .shelf-search-pop {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 16px;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: min(320px, calc(100vw - 32px));
+      padding: 10px;
+      background: #fff;
+      border: 1px solid #e5e5e5;
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+      animation: shelf-pop-in 0.16s ease-out;
+    }
+    .shelf-search-pop[hidden] { display: none; }
+    .shelf-search-pop input {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 8px 10px;
+      font-size: 14px;
+      font-family: inherit;
+      color: #333;
+      background: #fff;
+      border: 1px solid #d5d5d5;
+      border-radius: 7px;
+      outline: none;
+    }
+    .shelf-search-pop input:focus {
+      border-color: #2f6fed;
+      box-shadow: 0 0 0 2px rgba(47, 111, 237, 0.12);
+    }
+    .shelf-search-pop .shelf-search-close {
+      flex: 0 0 auto;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      font-size: 16px;
+      line-height: 1;
+      color: #888;
+      background: transparent;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .shelf-search-pop .shelf-search-close:hover {
+      color: #333;
+      background: #f2f2f2;
+    }
+    @keyframes shelf-pop-in {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    /* 设置状态（多选） */
+    .book-card {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: manipulation;
+    }
+    .book-check {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1;
+      color: #e5484d;
+      background: #fff;
+      border: 1.5px solid rgba(0, 0, 0, 0.16);
+      border-radius: 5px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+    }
+    .shelf.select-mode .book-check { display: flex; }
+    .book-card.selected .book-check { border-color: #e5484d; }
+    .book-card.selected .book-check::after { content: "✓"; }
+    .shelf.select-mode .book-card:hover .book-cover { transform: none; }
+    .book-card.selected .book-cover {
+      box-shadow: 0 0 0 3px #e5484d, 0 6px 18px rgba(229, 72, 77, 0.26);
+    }
+    #shelfView.select-mode .shelf-main { padding-bottom: 110px; }
+    .shelf-action-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+      background: #fff;
+      border-top: 1px solid #e5e5e5;
+      box-shadow: 0 -6px 22px rgba(0, 0, 0, 0.1);
+      animation: shelf-bar-in 0.2s ease-out;
+    }
+    .shelf-action-bar[hidden] { display: none; }
+    .shelf-selected-count {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: 13px;
+      color: #666;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .shelf-action-bar button {
+      flex: 0 0 auto;
+      padding: 9px 16px;
+      font-size: 14px;
+      font-family: inherit;
+      color: #444;
+      background: #fff;
+      border: 1px solid #d5d5d5;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .shelf-action-bar button:hover { background: #f2f2f2; }
+    .shelf-action-bar button.danger {
+      color: #fff;
+      background: #e5484d;
+      border-color: #e5484d;
+    }
+    .shelf-action-bar button.danger:hover { background: #c73a3f; }
+    .shelf-action-bar button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .shelf-action-bar button.danger:disabled { background: #e5484d; }
+    @keyframes shelf-bar-in {
+      from { transform: translateY(100%); }
+      to { transform: translateY(0); }
+    }
+    /* 划线 */
+    .hl-menu {
+      position: fixed;
+      z-index: 60;
+      padding: 4px;
+      background: #fff;
+      border-radius: 8px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+    }
+    .hl-menu[hidden] { display: none; }
+    .hl-menu button {
+      min-width: 56px;
+      padding: 6px 14px;
+      font-size: 13px;
+      color: #fff;
+      background: #2f6fed;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .hl-menu button:hover { background: #2559c9; }
+    .hl-remove-menu button {
+      background: #e5484d;
+    }
+    .hl-remove-menu button:hover { background: #c73a3f; }
+    /* 划线：使用文字下划线绘制红线，不使用任何 border / 背景，跨行时自然衔接 */
+    .ezra-underline {
+      background: transparent;
+      text-decoration: underline;
+      text-decoration-color: red;
+      text-decoration-thickness: 2px;
+      text-underline-offset: 2px;
+      text-decoration-skip-ink: none;
+      cursor: pointer;
+    }
+    /* EPUB 正文在 iframe 内，旧浏览器回退时由 marks-pane 绘制 SVG 红线 */
+    .ezra-epub-ul line {
+      stroke: red !important;
+      stroke-width: 2px !important;
+    }
+    .ezra-epub-ul rect {
+      fill: none !important;
+      stroke: none !important;
+    }
+    .hl-panel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 55;
+      display: flex;
+      flex-direction: column;
+      width: 340px;
+      max-width: 86vw;
+      background: #fff;
+      box-shadow: -6px 0 28px rgba(0, 0, 0, 0.16);
+    }
+    .hl-panel[hidden] { display: none; }
+    .hl-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #333;
+      border-bottom: 1px solid #eee;
+      flex-shrink: 0;
+    }
+    .hl-close {
+      padding: 5px 12px;
+      font-size: 12px;
+      color: #555;
+      background: #fff;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .hl-close:hover { background: #f2f2f2; }
+    .hl-panel-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hl-export {
+      padding: 5px 12px;
+      font-size: 12px;
+      color: #fff;
+      background: #2f6fed;
+      border: 1px solid #2f6fed;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .hl-export:hover { background: #2559c9; }
+    .hl-export:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .hl-export:disabled:hover { background: #2f6fed; }
+    .hl-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px;
+    }
+    .hl-empty {
+      padding: 48px 16px;
+      text-align: center;
+      font-size: 13px;
+      line-height: 1.7;
+      color: #aaa;
+    }
+    .hl-item {
+      display: block;
+      width: 100%;
+      padding: 12px;
+      margin-bottom: 8px;
+      font: inherit;
+      text-align: left;
+      background: #fff;
+      border: 1px solid #eee;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .hl-item:hover { background: #f7f9ff; border-color: #dbe6ff; }
+    .hl-item-text {
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #333;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    .hl-item-meta {
+      display: block;
+      margin-top: 6px;
+      font-size: 11px;
+      color: #aaa;
+    }
+    /* 全书搜索 */
+    .search-box {
+      display: flex;
+      gap: 8px;
+      padding: 12px 12px 10px;
+      border-bottom: 1px solid #f0f0f0;
+      flex-shrink: 0;
+    }
+    .search-box input {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 8px 11px;
+      font-size: 14px;
+      font-family: inherit;
+      color: #333;
+      background: #fff;
+      border: 1px solid #d5d5d5;
+      border-radius: 6px;
+      outline: none;
+    }
+    .search-box input:focus {
+      border-color: #2f6fed;
+      box-shadow: 0 0 0 2px rgba(47, 111, 237, 0.12);
+    }
+    .search-summary {
+      padding: 8px 14px 2px;
+      font-size: 12px;
+      color: #8a8a8a;
+      flex-shrink: 0;
+    }
+    .search-summary[hidden] { display: none; }
+    .search-results {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 6px 10px 10px;
+    }
+    .search-item mark {
+      padding: 0 1px;
+      color: inherit;
+      background: rgba(255, 205, 0, 0.45);
+      border-radius: 2px;
+    }
+    /* 目录 */
+    .toc-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 8px 12px;
+    }
+    .toc-item {
+      display: block;
+      width: 100%;
+      padding: 9px 12px;
+      font: inherit;
+      font-size: 14px;
+      line-height: 1.5;
+      text-align: left;
+      color: #333;
+      background: transparent;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      word-break: break-word;
+    }
+    .toc-item:hover { background: #f2f6ff; }
+    .toc-item:disabled {
+      color: #999;
+      cursor: default;
+    }
+    .toc-item:disabled:hover { background: transparent; }
+    /* 沉浸式阅读：信息层、触控菜单与设置面板 */
+    #readerView { position: relative; }
+    /* 部分平板浏览器（华为/鸿蒙）对 flex 高度计算异常，显式撑满避免阅读区高度塌陷为 0 */
+    #readerView main {
+      padding: 0;
+      height: 100%;
+      min-height: 0;
+    }
+    #readerView #viewer {
+      max-width: none;
+      border-radius: 0;
+      box-shadow: none;
+      height: 100%;
+      min-height: 0;
+    }
+    /* 打开失败时展示可读错误，避免只剩空白与占位文案 */
+    .reader-error {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      overflow: auto;
+    }
+    .reader-error-box {
+      max-width: 420px;
+      font-size: 14px;
+      line-height: 1.7;
+      color: #666;
+      text-align: center;
+    }
+    .reader-error-title {
+      margin-bottom: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      color: #333;
+    }
+    .reader-error-box p { margin: 6px 0; word-break: break-word; }
+    .reader-error-box button {
+      margin-top: 16px;
+      padding: 8px 18px;
+      font-family: inherit;
+      font-size: 14px;
+      color: #fff;
+      background: #2f6fed;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .reader-error-box button:hover { background: #2559c9; }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .reader-hud {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+    }
+    #readerView.menu-open .reader-hud { opacity: 0; }
+    .hud-chapter,
+    .hud-progress,
+    .hud-clock {
+      position: absolute;
+      font-size: 12px;
+      line-height: 1.4;
+      color: rgba(70, 70, 70, 0.72);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+      text-shadow: 0 1px 6px rgba(255, 255, 255, 0.85);
+    }
+    .hud-chapter {
+      top: calc(14px + env(safe-area-inset-top, 0px));
+      left: 18px;
+      max-width: 66%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hud-progress {
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      left: 18px;
+    }
+    .hud-clock {
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      right: 18px;
+    }
+    .reader-menu {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      pointer-events: none;
+      animation: rm-fade-in 0.18s ease;
+    }
+    .reader-menu[hidden] { display: none; }
+    .reader-menu > * { pointer-events: auto; }
+    .rm-top,
+    .rm-theme {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #444;
+      background: rgba(255, 255, 255, 0.62);
+      border: none;
+      border-radius: 50%;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.1);
+      -webkit-backdrop-filter: blur(16px);
+      backdrop-filter: blur(16px);
+      cursor: pointer;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .rm-top:hover,
+    .rm-theme:hover { background: rgba(255, 255, 255, 0.82); }
+    .rm-top:active,
+    .rm-theme:active { transform: scale(0.94); }
+    .rm-top {
+      position: absolute;
+      top: calc(14px + env(safe-area-inset-top, 0px));
+      width: 42px;
+      height: 42px;
+    }
+    .rm-back { left: 16px; }
+    .rm-search { right: 16px; }
+    .rm-theme {
+      position: absolute;
+      right: 20px;
+      bottom: calc(98px + env(safe-area-inset-bottom, 0px));
+      width: 50px;
+      height: 50px;
+    }
+    .rm-theme[aria-pressed="true"] {
+      color: #2f6fed;
+      background: rgba(47, 111, 237, 0.16);
+    }
+    .rm-bar {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      display: flex;
+      gap: 6px;
+      padding: 8px;
+      background: rgba(255, 255, 255, 0.72);
+      border-radius: 22px;
+      box-shadow: 0 14px 44px rgba(0, 0, 0, 0.14);
+      -webkit-backdrop-filter: blur(20px);
+      backdrop-filter: blur(20px);
+      animation: rm-bar-up 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+    }
+    .rm-bar button {
+      flex: 1 1 0;
+      padding: 12px 0;
+      font: inherit;
+      font-size: 14px;
+      color: #333;
+      background: transparent;
+      border: none;
+      border-radius: 15px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .rm-bar button:hover { background: rgba(0, 0, 0, 0.05); }
+    .rm-bar button:active { background: rgba(0, 0, 0, 0.08); }
+    .settings-panel {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      z-index: 45;
+      padding: 20px 18px 18px;
+      background: rgba(255, 255, 255, 0.8);
+      border-radius: 24px;
+      box-shadow: 0 18px 54px rgba(0, 0, 0, 0.16);
+      -webkit-backdrop-filter: blur(24px);
+      backdrop-filter: blur(24px);
+      animation: rm-bar-up 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+    }
+    .settings-panel[hidden] { display: none; }
+    .sp-font {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 26px;
+    }
+    .sp-round {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 48px;
+      font: inherit;
+      font-size: 17px;
+      font-weight: 600;
+      color: #333;
+      background: rgba(0, 0, 0, 0.05);
+      border: none;
+      border-radius: 50%;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    .sp-round:hover { background: rgba(0, 0, 0, 0.09); }
+    .sp-round:active { transform: scale(0.94); }
+    .sp-size {
+      min-width: 68px;
+      text-align: center;
+      font-size: 24px;
+      font-weight: 600;
+      color: #222;
+      font-variant-numeric: tabular-nums;
+    }
+    .sp-modes {
+      display: flex;
+      gap: 4px;
+      margin-top: 20px;
+      padding: 4px;
+      background: rgba(0, 0, 0, 0.045);
+      border-radius: 16px;
+    }
+    .sp-mode {
+      flex: 1 1 0;
+      padding: 11px 0;
+      font: inherit;
+      font-size: 14px;
+      color: #6a6a6a;
+      background: transparent;
+      border: none;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .sp-mode.active {
+      color: #2f6fed;
+      background: rgba(255, 255, 255, 0.96);
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08);
+    }
+    @keyframes rm-fade-in {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes rm-bar-up {
+      from { opacity: 0; transform: translateY(18px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    /* 夜间模式 */
+    body.dark #readerView { background: #1e1e1e; }
+    body.dark #viewer {
+      background: #1e1e1e;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+    }
+    body.dark #viewer.empty::after { color: #666; }
+    body.dark .txt-content { color: #dcdcdc; }
+    body.dark .hl-menu { background: #2a2a2a; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); }
+    body.dark .ezra-underline { text-decoration-color: #ff5a5f; }
+    body.dark .ezra-epub-ul line { stroke: #ff5a5f !important; }
+    body.dark .hl-panel { background: #242424; box-shadow: -6px 0 28px rgba(0, 0, 0, 0.55); }
+    body.dark .hl-panel-head { color: #e2e2e2; border-bottom-color: #3a3a3a; }
+    body.dark .hl-close { color: #d8d8d8; background: #333; border-color: #4a4a4a; }
+    body.dark .hl-close:hover { background: #3d3d3d; }
+    body.dark .hl-export { color: #fff; background: #2f6fed; border-color: #2f6fed; }
+    body.dark .hl-export:hover { background: #2559c9; }
+    body.dark .hl-item { background: #2a2a2a; border-color: #3a3a3a; }
+    body.dark .hl-item:hover { background: #333; border-color: #4a5a7a; }
+    body.dark .hl-item-text { color: #dcdcdc; }
+    body.dark .hl-item-meta { color: #8a8a8a; }
+    body.dark .hl-empty { color: #777; }
+    body.dark .search-box { border-bottom-color: #3a3a3a; }
+    body.dark .search-box input {
+      color: #e2e2e2;
+      background: #2a2a2a;
+      border-color: #4a4a4a;
+    }
+    body.dark .search-box input:focus { border-color: #2f6fed; }
+    body.dark .search-summary { color: #8a8a8a; }
+    body.dark .search-item mark { background: rgba(255, 205, 0, 0.32); }
+    body.dark .toc-item { color: #dcdcdc; }
+    body.dark .toc-item:hover { background: #333; }
+    body.dark .toc-item:disabled { color: #777; }
+    body.dark .toc-item:disabled:hover { background: transparent; }
+    body.dark .hud-chapter,
+    body.dark .hud-progress,
+    body.dark .hud-clock {
+      color: rgba(214, 214, 214, 0.72);
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+    }
+    body.dark .rm-top,
+    body.dark .rm-theme {
+      color: #e4e4e4;
+      background: rgba(46, 46, 46, 0.66);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+    }
+    body.dark .rm-top:hover,
+    body.dark .rm-theme:hover { background: rgba(58, 58, 58, 0.86); }
+    body.dark .rm-theme[aria-pressed="true"] {
+      color: #8ab4ff;
+      background: rgba(47, 111, 237, 0.28);
+    }
+    body.dark .rm-bar {
+      background: rgba(38, 38, 38, 0.76);
+      box-shadow: 0 14px 44px rgba(0, 0, 0, 0.6);
+    }
+    body.dark .rm-bar button { color: #e4e4e4; }
+    body.dark .rm-bar button:hover { background: rgba(255, 255, 255, 0.08); }
+    body.dark .rm-bar button:active { background: rgba(255, 255, 255, 0.12); }
+    body.dark .settings-panel {
+      background: rgba(40, 40, 40, 0.82);
+      box-shadow: 0 18px 54px rgba(0, 0, 0, 0.65);
+    }
+    body.dark .sp-round { color: #e4e4e4; background: rgba(255, 255, 255, 0.08); }
+    body.dark .sp-round:hover { background: rgba(255, 255, 255, 0.14); }
+    body.dark .sp-size { color: #f0f0f0; }
+    body.dark .sp-modes { background: rgba(255, 255, 255, 0.06); }
+    body.dark .sp-mode { color: #b8b8b8; }
+    body.dark .sp-mode.active { color: #8ab4ff; background: rgba(255, 255, 255, 0.12); box-shadow: none; }
+  </style>
+</head>
+<body>
+  <section id="shelfView" class="view active">
+    <header class="shelf-header">
+      <input type="file" id="file" accept=".epub,.txt,application/epub+zip,text/plain" hidden>
+      <button id="pick" type="button">导入书籍</button>
+      <span id="shelfStatus" class="status"></span>
+      <button id="shelfSearchBtn" type="button" class="icon-btn" title="搜索书架" aria-label="搜索书架" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="6.5"></circle>
+          <line x1="15.5" y1="15.5" x2="20.5" y2="20.5"></line>
+        </svg>
+      </button>
+      <div id="shelfSearchPop" class="shelf-search-pop" hidden>
+        <input id="shelfSearchInput" type="search" placeholder="输入书名关键词过滤" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="搜索书架">
+        <button id="shelfSearchClose" type="button" class="shelf-search-close" aria-label="关闭搜索">×</button>
+      </div>
+    </header>
+    <main class="shelf-main">
+      <div id="shelf" class="shelf"></div>
+      <div id="shelfEmpty" class="shelf-empty">书架还是空的，点击「导入书籍」添加 .epub 或 .txt 文件</div>
+    </main>
+    <div id="shelfActionBar" class="shelf-action-bar" hidden>
+      <span id="shelfSelectedCount" class="shelf-selected-count">未选择书籍</span>
+      <button id="shelfCancel" type="button">取消</button>
+      <button id="shelfSelectAll" type="button">全选</button>
+      <button id="shelfDelete" type="button" class="danger">删除</button>
+    </div>
+  </section>
+
+  <section id="readerView" class="view">
+    <main>
+      <div id="viewer" class="empty"></div>
+    </main>
+
+    <!-- 沉浸式信息层：章节名 / 页码进度 / 系统时间 -->
+    <div class="reader-hud" aria-hidden="true">
+      <div id="hudChapter" class="hud-chapter"></div>
+      <div id="hudProgress" class="hud-progress"></div>
+      <div id="hudClock" class="hud-clock">--:--</div>
+    </div>
+
+    <!-- 第一层触控菜单 -->
+    <div id="readerMenu" class="reader-menu" hidden>
+      <button id="back" type="button" class="rm-top rm-back" aria-label="返回书架" title="返回书架">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 5l-7 7 7 7"></path>
+        </svg>
+      </button>
+      <button id="searchToggle" type="button" class="rm-top rm-search" aria-label="全书搜索" title="全书搜索">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="6.5"></circle>
+          <line x1="15.5" y1="15.5" x2="20.5" y2="20.5"></line>
+        </svg>
+      </button>
+      <button id="themeToggle" type="button" class="rm-theme" aria-label="夜间模式" aria-pressed="false" title="夜间模式">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7Z"></path>
+        </svg>
+      </button>
+      <div class="rm-bar">
+        <button id="tocToggle" type="button">目录</button>
+        <button id="hlToggle" type="button">划线</button>
+        <button id="settingsToggle" type="button">设置</button>
+      </div>
+    </div>
+
+    <!-- 第二层设置面板 -->
+    <div id="settingsPanel" class="settings-panel" hidden>
+      <div class="sp-font">
+        <button id="fontMinus" type="button" class="sp-round" aria-label="缩小字号">A−</button>
+        <span id="fontSizeValue" class="sp-size">18</span>
+        <button id="fontPlus" type="button" class="sp-round" aria-label="放大字号">A+</button>
+      </div>
+      <div class="sp-modes" role="group" aria-label="排版模式">
+        <button id="modePage" type="button" class="sp-mode">左右翻页</button>
+        <button id="modeScroll" type="button" class="sp-mode">上下阅读</button>
+      </div>
+    </div>
+
+    <span id="status" class="visually-hidden"></span>
+  </section>
+
+  <div id="hlMenu" class="hl-menu" hidden>
+    <button id="hlAction" type="button">划线</button>
+  </div>
+
+  <div id="hlRemoveMenu" class="hl-menu hl-remove-menu" hidden>
+    <button id="hlRemoveAction" type="button">移除</button>
+  </div>
+
+  <aside id="hlPanel" class="hl-panel" hidden>
+    <div class="hl-panel-head">
+      <span>划线列表</span>
+      <div class="hl-panel-actions">
+        <button id="hlExport" type="button" class="hl-export">导出为 TXT</button>
+        <button id="hlClose" type="button" class="hl-close">关闭</button>
+      </div>
+    </div>
+    <div id="hlList" class="hl-list"></div>
+  </aside>
+
+  <aside id="searchPanel" class="hl-panel search-panel" hidden>
+    <div class="hl-panel-head">
+      <span>全书搜索</span>
+      <div class="hl-panel-actions">
+        <button id="searchClose" type="button" class="hl-close">关闭</button>
+      </div>
+    </div>
+    <div class="search-box">
+      <input id="searchInput" type="search" placeholder="输入关键词，回车搜索全书" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="搜索全书">
+    </div>
+    <div id="searchSummary" class="search-summary" hidden></div>
+    <div id="searchResults" class="search-results"></div>
+  </aside>
+
+  <aside id="tocPanel" class="hl-panel toc-panel" hidden>
+    <div class="hl-panel-head">
+      <span>目录</span>
+      <div class="hl-panel-actions">
+        <button id="tocClose" type="button" class="hl-close">关闭</button>
+      </div>
+    </div>
+    <div id="tocList" class="toc-list"></div>
+  </aside>
+
+  <script>
+    const DB_NAME = 'ezra-reader';
+    const DB_VERSION = 1;
+    const STORE_NAME = 'books';
+
+    const shelfView = document.getElementById('shelfView');
+    const readerView = document.getElementById('readerView');
+    const shelf = document.getElementById('shelf');
+    const shelfEmpty = document.getElementById('shelfEmpty');
+    const shelfStatus = document.getElementById('shelfStatus');
+    const shelfSearchBtn = document.getElementById('shelfSearchBtn');
+    const shelfSearchPop = document.getElementById('shelfSearchPop');
+    const shelfSearchInput = document.getElementById('shelfSearchInput');
+    const shelfSearchClose = document.getElementById('shelfSearchClose');
+    const shelfActionBar = document.getElementById('shelfActionBar');
+    const shelfSelectedCount = document.getElementById('shelfSelectedCount');
+    const shelfCancel = document.getElementById('shelfCancel');
+    const shelfSelectAll = document.getElementById('shelfSelectAll');
+    const shelfDelete = document.getElementById('shelfDelete');
+    const pickBtn = document.getElementById('pick');
+    const fileInput = document.getElementById('file');
+    const backBtn = document.getElementById('back');
+    const viewer = document.getElementById('viewer');
+    const status = document.getElementById('status');
+    const hudChapter = document.getElementById('hudChapter');
+    const hudProgress = document.getElementById('hudProgress');
+    const hudClock = document.getElementById('hudClock');
+    const readerMenu = document.getElementById('readerMenu');
+    const settingsPanel = document.getElementById('settingsPanel');
+    const settingsToggle = document.getElementById('settingsToggle');
+    const fontMinus = document.getElementById('fontMinus');
+    const fontPlus = document.getElementById('fontPlus');
+    const fontSizeValue = document.getElementById('fontSizeValue');
+    const modePageBtn = document.getElementById('modePage');
+    const modeScrollBtn = document.getElementById('modeScroll');
+    const themeToggleBtn = document.getElementById('themeToggle');
+    const hlToggle = document.getElementById('hlToggle');
+    const hlMenu = document.getElementById('hlMenu');
+    const hlAction = document.getElementById('hlAction');
+    const hlRemoveMenu = document.getElementById('hlRemoveMenu');
+    const hlRemoveAction = document.getElementById('hlRemoveAction');
+    const hlPanel = document.getElementById('hlPanel');
+    const hlClose = document.getElementById('hlClose');
+    const hlExport = document.getElementById('hlExport');
+    const hlList = document.getElementById('hlList');
+    const searchToggle = document.getElementById('searchToggle');
+    const searchPanel = document.getElementById('searchPanel');
+    const searchClose = document.getElementById('searchClose');
+    const searchInput = document.getElementById('searchInput');
+    const searchSummary = document.getElementById('searchSummary');
+    const searchResults = document.getElementById('searchResults');
+    const tocToggle = document.getElementById('tocToggle');
+    const tocPanel = document.getElementById('tocPanel');
+    const tocClose = document.getElementById('tocClose');
+    const tocList = document.getElementById('tocList');
+    const READ_MODE_KEY = 'ezra-reader-mode';
+    const THEME_KEY = 'ezra-reader-theme';
+    const FONT_SIZE_KEY = 'ezra-reader-font-size';
+    const HL_STORE_PREFIX = 'ezra-reader-highlights:';
+    const DEFAULT_FONT_SIZE = 18;
+    const MIN_FONT_SIZE = 12;
+    const MAX_FONT_SIZE = 56;
+    const FONT_STEP = 2;
+
+    let book = null;
+    let rendition = null;
+    let dbPromise = null;
+    let currentSection = null;
+    let readMode = loadReadMode();
+    let darkMode = loadDarkMode();
+    let fontSize = loadFontSize();
+    let currentRecord = null;
+    let txtPage = 0;
+    let txtProgress = 0;
+    let pageBusy = false;
+    let suppressClickUntil = 0;
+    let hudScrollFrame = 0;
+    let highlights = [];
+    let currentTxtText = '';
+    let pendingHighlight = null;
+    let pendingRemoveIds = null;
+    let txtSelectionTimer = null;
+    let searchSeq = 0;
+    let searchTimer = null;
+    let searchHitTimer = null;
+    let txtChapters = [];
+    let epubChapterLabels = new Map();
+    let epubLabelsPromise = null;
+    let tocSeq = 0;
+    const SEARCH_LIMIT = 300;
+    const TXT_SEARCH_CHUNK = 20000;
+    const EPUB_SEARCH_HIT = 'ezra-epub-search-hit';
+
+    /* ---------------- IndexedDB ---------------- */
+
+    function openDB() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+            store.createIndex('importedAt', 'importedAt');
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      dbPromise.catch(() => { dbPromise = null; });
+      return dbPromise;
+    }
+
+    async function getAllBooks() {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const request = tx.objectStore(STORE_NAME).getAll();
+        request.onsuccess = () => resolve(request.result || []);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    async function getBook(id) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const request = tx.objectStore(STORE_NAME).get(id);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    async function putBook(record) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    }
+
+    // 兼容性：旧版华为/鸿蒙浏览器可能没有 Blob.prototype.arrayBuffer，
+    // 或者从 IndexedDB 取回的 Blob 对象不可用，这里统一用 FileReader 兜底读取
+    function readBlobWithFileReader(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('读取书籍失败'));
+        reader.readAsArrayBuffer(blob);
+      });
+    }
+
+    function blobToArrayBuffer(blob) {
+      if (!blob) return Promise.reject(new Error('书籍原始数据缺失，请删除后重新导入'));
+      if (typeof blob.arrayBuffer === 'function') {
+        let result = null;
+        try { result = blob.arrayBuffer(); } catch (err) { result = null; }
+        if (result && typeof result.then === 'function') {
+          return result.catch(() => readBlobWithFileReader(blob));
+        }
+      }
+      return readBlobWithFileReader(blob);
+    }
+
+    function readRecordBuffer(record) {
+      if (record && record.data) return Promise.resolve(record.data);
+      if (record && record.blob) return blobToArrayBuffer(record.blob);
+      return Promise.reject(new Error('书籍原始数据缺失，请删除后重新导入'));
+    }
+
+    /* ---------------- 书架 ---------------- */
+
+    const LONG_PRESS_MS = 480;
+    let shelfBooks = [];
+    let shelfQuery = '';
+    let selectMode = false;
+    let longPressFired = false;
+    const selectedBookIds = new Set();
+
+    function createBookCard(record) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'book-card';
+      card.dataset.bookId = record.id;
+      card.classList.toggle('selected', selectedBookIds.has(record.id));
+
+      const cover = document.createElement('div');
+      cover.className = 'book-cover' + (record.type === 'txt' ? ' txt' : '');
+      cover.textContent = record.type === 'txt' ? 'TXT' : 'EPUB';
+
+      const check = document.createElement('span');
+      check.className = 'book-check';
+      cover.appendChild(check);
+
+      const title = document.createElement('div');
+      title.className = 'book-title';
+      title.textContent = record.title;
+
+      card.appendChild(cover);
+      card.appendChild(title);
+      bindBookCard(card, record);
+      return card;
+    }
+
+    // 长按封面进入设置状态；设置状态下点击封面只切换选中，不再进入阅读
+    function bindBookCard(card, record) {
+      let pressTimer = null;
+      const clearPress = () => {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      };
+      const startPress = () => {
+        clearPress();
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          if (selectMode) return;
+          longPressFired = true;
+          enterSelectMode();
+          setTimeout(() => { longPressFired = false; }, 800);
+        }, LONG_PRESS_MS);
+      };
+
+      card.addEventListener('mousedown', (event) => {
+        if (event.button === 0) startPress();
+      });
+      card.addEventListener('mouseup', clearPress);
+      card.addEventListener('mouseleave', clearPress);
+      card.addEventListener('touchstart', startPress, { passive: true });
+      card.addEventListener('touchend', clearPress, { passive: true });
+      card.addEventListener('touchmove', clearPress, { passive: true });
+      card.addEventListener('touchcancel', clearPress, { passive: true });
+      card.addEventListener('contextmenu', (event) => event.preventDefault());
+      card.addEventListener('click', () => {
+        if (longPressFired) {
+          longPressFired = false;
+          return;
+        }
+        if (selectMode) toggleBookSelection(record.id);
+        else openBook(record.id);
+      });
+    }
+
+    function toggleBookSelection(id) {
+      if (selectedBookIds.has(id)) selectedBookIds.delete(id);
+      else selectedBookIds.add(id);
+      shelf.querySelectorAll('.book-card').forEach((card) => {
+        card.classList.toggle('selected', selectedBookIds.has(card.dataset.bookId));
+      });
+      updateShelfActionBar();
+    }
+
+    function enterSelectMode() {
+      if (selectMode) return;
+      selectMode = true;
+      selectedBookIds.clear();
+      shelf.classList.add('select-mode');
+      shelfView.classList.add('select-mode');
+      shelfStatus.textContent = '设置状态：点击封面选择要删除的书';
+      updateShelfActionBar();
+    }
+
+    function exitSelectMode() {
+      if (!selectMode) return;
+      selectMode = false;
+      selectedBookIds.clear();
+      shelfView.classList.remove('select-mode');
+      shelf.classList.remove('select-mode');
+      shelfStatus.textContent = '';
+      renderShelf();
+    }
+
+    function updateShelfActionBar() {
+      shelfActionBar.hidden = !selectMode;
+      if (!selectMode) return;
+      const count = selectedBookIds.size;
+      shelfSelectedCount.textContent = count ? '已选 ' + count + ' 本' : '未选择书籍';
+      shelfDelete.disabled = count === 0;
+    }
+
+    function renderShelf() {
+      const query = shelfQuery.trim().toLowerCase();
+      const visible = query
+        ? shelfBooks.filter((record) => String(record.title || '').toLowerCase().includes(query))
+        : shelfBooks;
+
+      shelf.innerHTML = '';
+      visible.forEach((record) => shelf.appendChild(createBookCard(record)));
+      shelf.classList.toggle('select-mode', selectMode);
+
+      if (!shelfBooks.length) {
+        shelfEmpty.style.display = 'block';
+        shelfEmpty.textContent = '书架还是空的，点击「导入书籍」添加 .epub 或 .txt 文件';
+      } else if (!visible.length) {
+        shelfEmpty.style.display = 'block';
+        shelfEmpty.textContent = '没有找到与「' + shelfQuery.trim() + '」匹配的书籍';
+      } else {
+        shelfEmpty.style.display = 'none';
+      }
+      updateShelfActionBar();
+    }
+
+    async function loadShelf() {
+      try {
+        const books = await getAllBooks();
+        books.sort((a, b) => a.importedAt - b.importedAt);
+        shelfBooks = books;
+        renderShelf();
+      } catch (err) {
+        console.error(err);
+        shelfEmpty.style.display = 'block';
+        shelfEmpty.textContent = '无法读取书架数据（IndexedDB 不可用）：' + (err && err.message ? err.message : err);
+      }
+    }
+
+    async function deleteBooks(ids) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        ids.forEach((id) => store.delete(id));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    }
+
+    // 删除选中书籍：IndexedDB 记录、书架卡片及其划线缓存一并清理
+    async function deleteSelectedBooks() {
+      const ids = Array.from(selectedBookIds);
+      if (!ids.length) return;
+      shelfDelete.disabled = true;
+      try {
+        await deleteBooks(ids);
+        ids.forEach((id) => {
+          try { localStorage.removeItem(hlStorageKey(id)); } catch (err) { /* ignore */ }
+        });
+        const idSet = new Set(ids);
+        shelfBooks = shelfBooks.filter((record) => !idSet.has(record.id));
+        exitSelectMode();
+        shelfStatus.textContent = '已删除 ' + ids.length + ' 本书';
+      } catch (err) {
+        console.error(err);
+        shelfStatus.textContent = '删除失败：' + (err && err.message ? err.message : err);
+        updateShelfActionBar();
+      }
+    }
+
+    /* ---------------- 书架搜索 ---------------- */
+
+    function openShelfSearch() {
+      shelfSearchPop.hidden = false;
+      shelfSearchBtn.classList.add('active');
+      shelfSearchBtn.setAttribute('aria-expanded', 'true');
+      shelfSearchInput.focus();
+      shelfSearchInput.select();
+    }
+
+    function closeShelfSearch() {
+      shelfSearchPop.hidden = true;
+      shelfSearchBtn.classList.remove('active');
+      shelfSearchBtn.setAttribute('aria-expanded', 'false');
+      shelfSearchInput.value = '';
+      shelfQuery = '';
+      renderShelf();
+    }
+
+    shelfSearchBtn.addEventListener('click', () => {
+      if (shelfSearchPop.hidden) openShelfSearch();
+      else closeShelfSearch();
+    });
+    shelfSearchClose.addEventListener('click', closeShelfSearch);
+    shelfSearchInput.addEventListener('input', () => {
+      shelfQuery = shelfSearchInput.value;
+      renderShelf();
+    });
+    shelfSearchInput.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeShelfSearch();
+      }
+    });
+    // 点击搜索框以外区域关闭搜索（点击书籍卡片时保持搜索结果，便于直接进入阅读）
+    document.addEventListener('mousedown', (event) => {
+      if (shelfSearchPop.hidden) return;
+      if (shelfSearchPop.contains(event.target) || shelfSearchBtn.contains(event.target)) return;
+      if (event.target.closest && event.target.closest('.book-card')) return;
+      closeShelfSearch();
+    });
+
+    shelfCancel.addEventListener('click', exitSelectMode);
+    shelfSelectAll.addEventListener('click', () => {
+      if (!selectMode) return;
+      shelf.querySelectorAll('.book-card').forEach((card) => {
+        selectedBookIds.add(card.dataset.bookId);
+        card.classList.add('selected');
+      });
+      updateShelfActionBar();
+    });
+    shelfDelete.addEventListener('click', deleteSelectedBooks);
+
+    /* ---------------- 导入 ---------------- */
+
+    pickBtn.addEventListener('click', () => fileInput.click());
+
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+
+      const lowerName = file.name.toLowerCase();
+      let type = null;
+      if (lowerName.endsWith('.epub')) type = 'epub';
+      else if (lowerName.endsWith('.txt')) type = 'txt';
+
+      if (!type) {
+        shelfStatus.textContent = '仅支持 .epub 或 .txt 文件';
+        fileInput.value = '';
+        return;
+      }
+
+      pickBtn.disabled = true;
+      shelfStatus.textContent = '正在导入…';
+
+      try {
+        const record = {
+          id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2),
+          name: file.name,
+          title: file.name.replace(/\.[^.]+$/, ''),
+          type: type,
+          size: file.size,
+          importedAt: Date.now(),
+          blob: file
+        };
+
+        await putBook(record);
+        shelfStatus.textContent = '已导入《' + record.title + '》';
+        await loadShelf();
+      } catch (err) {
+        console.error(err);
+        shelfStatus.textContent = '导入失败：' + (err && err.message ? err.message : err);
+      } finally {
+        pickBtn.disabled = false;
+        fileInput.value = '';
+      }
+    });
+
+    /* ---------------- 阅读 ---------------- */
+
+    function showReader() {
+      shelfView.classList.remove('active');
+      readerView.classList.add('active');
+      closeReaderMenus();
+      updateReaderHud();
+    }
+
+    function showShelf() {
+      readerView.classList.remove('active');
+      shelfView.classList.add('active');
+      shelfStatus.textContent = '';
+      hlPanel.hidden = true;
+      searchPanel.hidden = true;
+      tocPanel.hidden = true;
+      hideHlMenu();
+      hideHlRemoveMenu();
+      closeReaderMenus();
+      hudChapter.textContent = '';
+      hudProgress.textContent = '';
+    }
+
+    /* ---------------- 翻页模式 ---------------- */
+
+    function loadReadMode() {
+      try {
+        const saved = localStorage.getItem(READ_MODE_KEY);
+        if (saved === 'page' || saved === 'scroll') return saved;
+      } catch (err) {
+        /* localStorage 不可用时回退到默认模式 */
+      }
+      // 默认使用单页左右翻页
+      return 'page';
+    }
+
+    function saveReadMode(mode) {
+      try { localStorage.setItem(READ_MODE_KEY, mode); } catch (err) { /* ignore */ }
+    }
+
+    function updateModeButtons() {
+      const isPage = readMode === 'page';
+      modePageBtn.classList.toggle('active', isPage);
+      modeScrollBtn.classList.toggle('active', !isPage);
+      modePageBtn.setAttribute('aria-pressed', isPage ? 'true' : 'false');
+      modeScrollBtn.setAttribute('aria-pressed', isPage ? 'false' : 'true');
+    }
+
+    /* ---------------- 沉浸式阅读 / 字号 / 菜单 ---------------- */
+
+    function loadFontSize() {
+      try {
+        const saved = parseInt(localStorage.getItem(FONT_SIZE_KEY), 10);
+        if (Number.isFinite(saved)) return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, saved));
+      } catch (err) {
+        /* localStorage 不可用时回退到默认字号 */
+      }
+      return DEFAULT_FONT_SIZE;
+    }
+
+    function saveFontSize() {
+      try { localStorage.setItem(FONT_SIZE_KEY, String(fontSize)); } catch (err) { /* ignore */ }
+    }
+
+    function applyFontSize() {
+      readerView.style.setProperty('--reader-font-size', fontSize + 'px');
+      fontSizeValue.textContent = String(fontSize);
+      if (currentRecord && currentRecord.type === 'epub' && rendition && rendition.themes) {
+        try { rendition.themes.fontSize(fontSize + 'px'); } catch (err) { /* ignore */ }
+      }
+    }
+
+    function changeFontSize(delta) {
+      const next = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, fontSize + delta));
+      if (next === fontSize) return;
+      fontSize = next;
+      saveFontSize();
+      applyFontSize();
+      if (!currentRecord || currentRecord.type !== 'txt') return;
+      if (readMode !== 'page') {
+        updateReaderHud();
+        return;
+      }
+      // 分栏翻页模式下字号变化会改变页数，按原进度重新定位
+      const progress = txtProgress;
+      nextFrame().then(() => {
+        applyTxtPageLayout();
+        const content = getPagedContent();
+        const pages = txtPageCount();
+        txtPage = Math.min(pages - 1, Math.max(0, Math.round(progress * (pages - 1))));
+        txtProgress = pages > 1 ? txtPage / (pages - 1) : 0;
+        if (content) content.scrollLeft = txtPage * content.clientWidth;
+        updateReaderHud();
+      });
+    }
+
+    function isReaderMenuOpen() {
+      return !readerMenu.hidden || !settingsPanel.hidden;
+    }
+
+    function syncReaderMenuState() {
+      readerView.classList.toggle('menu-open', isReaderMenuOpen());
+    }
+
+    function openReaderMenu() {
+      settingsPanel.hidden = true;
+      readerMenu.hidden = false;
+      syncReaderMenuState();
+    }
+
+    function openSettingsPanel() {
+      readerMenu.hidden = true;
+      settingsPanel.hidden = false;
+      fontSizeValue.textContent = String(fontSize);
+      updateModeButtons();
+      syncReaderMenuState();
+    }
+
+    function closeReaderMenus() {
+      readerMenu.hidden = true;
+      settingsPanel.hidden = true;
+      syncReaderMenuState();
+    }
+
+    function updateClock() {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      hudClock.textContent = pad(now.getHours()) + ':' + pad(now.getMinutes());
+    }
+
+    // 当前阅读位置在 TXT 全文中的大致字符偏移，用于定位章节名
+    function txtOffsetAtCurrentPosition() {
+      const content = viewer.querySelector('.txt-content');
+      if (!content || !currentTxtText) return 0;
+      let ratio = 0;
+      if (readMode === 'page') {
+        const max = content.scrollWidth - content.clientWidth;
+        ratio = max > 0 ? content.scrollLeft / max : 0;
+      } else {
+        const max = viewer.scrollHeight - viewer.clientHeight;
+        ratio = max > 0 ? viewer.scrollTop / max : 0;
+      }
+      return Math.round(Math.min(1, Math.max(0, ratio)) * currentTxtText.length);
+    }
+
+    function updateReaderHud() {
+      if (!currentRecord) {
+        hudChapter.textContent = '';
+        hudProgress.textContent = '';
+        return;
+      }
+      if (currentRecord.type === 'epub') {
+        let name = '';
+        let progress = '';
+        let location = null;
+        if (rendition && typeof rendition.currentLocation === 'function') {
+          try { location = rendition.currentLocation(); } catch (err) { location = null; }
+        }
+        const start = location && location.start;
+        if (start) {
+          name = resolveEpubChapterName(start.href) || currentEpubChapterName(start.cfi);
+          if (readMode === 'page') {
+            const displayed = start.displayed;
+            if (displayed && displayed.total) {
+              progress = (displayed.page || 1) + '/' + displayed.total;
+            }
+          }
+          if (!progress && typeof start.percentage === 'number' && Number.isFinite(start.percentage)) {
+            progress = Math.max(1, Math.round(start.percentage * 100)) + '/100';
+          }
+        }
+        if (!name && currentSection) name = resolveEpubChapterName(currentSection.href);
+        hudChapter.textContent = name;
+        hudProgress.textContent = progress;
+        return;
+      }
+      const content = viewer.querySelector('.txt-content');
+      if (!content) {
+        hudChapter.textContent = '';
+        hudProgress.textContent = '';
+        return;
+      }
+      if (readMode === 'page') {
+        const pages = Math.max(1, txtPageCount());
+        hudProgress.textContent = Math.min(pages, txtPage + 1) + '/' + pages;
+      } else {
+        const height = viewer.clientHeight || 1;
+        const total = Math.max(1, Math.ceil(viewer.scrollHeight / height));
+        const current = Math.min(total, Math.max(1, Math.floor(viewer.scrollTop / height) + 1));
+        hudProgress.textContent = current + '/' + total;
+      }
+      hudChapter.textContent = txtChapterNameAt(txtOffsetAtCurrentPosition()) || '';
+    }
+
+    settingsToggle.addEventListener('click', openSettingsPanel);
+    fontMinus.addEventListener('click', () => changeFontSize(-FONT_STEP));
+    fontPlus.addEventListener('click', () => changeFontSize(FONT_STEP));
+
+    updateClock();
+    setInterval(updateClock, 15000);
+
+    /* ---------------- 夜间模式 ---------------- */
+
+    function loadDarkMode() {
+      try {
+        return localStorage.getItem(THEME_KEY) === 'dark';
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function saveDarkMode(on) {
+      try { localStorage.setItem(THEME_KEY, on ? 'dark' : 'light'); } catch (err) { /* ignore */ }
+    }
+
+    // EPUB 正文位于 iframe 内，页面级 ::selection 不会生效，需向章节文档注入
+    const EPUB_SELECTION_CSS = [
+      '::selection { background-color: rgba(47, 111, 237, 0.10) !important; color: inherit !important; }',
+      '::-moz-selection { background-color: rgba(47, 111, 237, 0.10) !important; color: inherit !important; }'
+    ].join('\n');
+
+    function injectEpubSelectionStyle(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      let style = doc.getElementById('ezra-selection-style');
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = 'ezra-selection-style';
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      style.textContent = EPUB_SELECTION_CSS;
+    }
+
+    // 左上角章节名是悬浮层，为 EPUB 正文预留顶部间距，避免与章节名贴得过近
+    const EPUB_HUD_SPACING_CSS = 'body { padding-top: 18px !important; }';
+
+    function injectEpubHudSpacing(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      let style = doc.getElementById('ezra-hud-spacing');
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = 'ezra-hud-spacing';
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      style.textContent = EPUB_HUD_SPACING_CSS;
+    }
+
+    // EPUB 正文位于 iframe 内，需向章节文档注入深色样式，用 !important 覆盖书籍自带配色
+    const DARK_EPUB_CSS = [
+      'html { color-scheme: dark !important; }',
+      'html, body { background: #1e1e1e !important; color: #dcdcdc !important; }',
+      'body *:not(a) { color: #dcdcdc !important; }',
+      'div, p, section, article, blockquote, table, tr, td, th, li, ul, ol { background-color: transparent !important; }',
+      'a, a * { color: #7aa7ff !important; }',
+      'img, svg { opacity: 0.92; }'
+    ].join('\n');
+
+    function injectEpubTheme(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      let style = doc.getElementById('ezra-night-theme');
+      if (!darkMode) {
+        if (style) style.remove();
+        return;
+      }
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = 'ezra-night-theme';
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      style.textContent = DARK_EPUB_CSS;
+    }
+
+    function refreshEpubTheme() {
+      if (!rendition || typeof rendition.getContents !== 'function') return;
+      rendition.getContents().forEach((contents) => injectEpubTheme(contents));
+      refreshEpubUnderlines();
+    }
+
+    function applyTheme() {
+      document.body.classList.toggle('dark', darkMode);
+      themeToggleBtn.setAttribute('aria-pressed', darkMode ? 'true' : 'false');
+      themeToggleBtn.title = darkMode ? '日间模式' : '夜间模式';
+      refreshEpubTheme();
+    }
+
+    themeToggleBtn.addEventListener('click', () => {
+      darkMode = !darkMode;
+      saveDarkMode(darkMode);
+      applyTheme();
+    });
+
+    applyTheme();
+    applyFontSize();
+
+    /* ---------------- 划线 ---------------- */
+
+    function genId() {
+      return crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2);
+    }
+
+    function hlStorageKey(bookId) {
+      return HL_STORE_PREFIX + bookId;
+    }
+
+    function loadHighlights(bookId) {
+      try {
+        const raw = localStorage.getItem(hlStorageKey(bookId));
+        const list = raw ? JSON.parse(raw) : [];
+        return Array.isArray(list) ? list.filter((item) => item && (item.type === 'epub' || item.type === 'txt')) : [];
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function persistHighlights() {
+      if (!currentRecord) return;
+      try {
+        localStorage.setItem(hlStorageKey(currentRecord.id), JSON.stringify(highlights));
+      } catch (err) {
+        console.warn('划线保存失败：' + (err && err.message ? err.message : err));
+      }
+    }
+
+    function updateHlToggle() {
+      const label = highlights.length ? '划线（' + highlights.length + '）' : '划线';
+      hlToggle.setAttribute('aria-label', label);
+      hlToggle.title = label;
+    }
+
+    function hideHlMenu() {
+      hlMenu.hidden = true;
+      pendingHighlight = null;
+    }
+
+    function hideHlRemoveMenu() {
+      hlRemoveMenu.hidden = true;
+      pendingRemoveIds = null;
+    }
+
+    function showHlMenu(rect) {
+      hideHlRemoveMenu();
+      hlMenu.hidden = false;
+      const width = hlMenu.offsetWidth;
+      const height = hlMenu.offsetHeight;
+      let left = rect.left + rect.width / 2 - width / 2;
+      let top = rect.top - height - 8;
+      if (top < 8) top = rect.bottom + 8;
+      left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+      top = Math.max(8, Math.min(top, window.innerHeight - height - 8));
+      hlMenu.style.left = left + 'px';
+      hlMenu.style.top = top + 'px';
+    }
+
+    // 点击已划线文字时，在原地弹出只含「移除」的极简气泡
+    function showHlRemoveMenu(x, y, ids) {
+      hideHlMenu();
+      pendingRemoveIds = ids;
+      hlRemoveMenu.hidden = false;
+      const width = hlRemoveMenu.offsetWidth;
+      const height = hlRemoveMenu.offsetHeight;
+      let left = x - width / 2;
+      let top = y - height - 10;
+      if (top < 8) top = y + 10;
+      left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+      top = Math.max(8, Math.min(top, window.innerHeight - height - 8));
+      hlRemoveMenu.style.left = left + 'px';
+      hlRemoveMenu.style.top = top + 'px';
+    }
+
+    function clearSelections() {
+      const selection = document.getSelection();
+      if (selection) selection.removeAllRanges();
+      if (rendition && typeof rendition.getContents === 'function') {
+        rendition.getContents().forEach((contents) => {
+          const inner = contents.window.getSelection();
+          if (inner) inner.removeAllRanges();
+        });
+      }
+    }
+
+    function hasActiveSelection() {
+      const selection = document.getSelection();
+      if (selection && !selection.isCollapsed && selection.toString().trim()) return true;
+      if (rendition && typeof rendition.getContents === 'function') {
+        return rendition.getContents().some((contents) => {
+          const inner = contents.window.getSelection();
+          return !!inner && !inner.isCollapsed && !!inner.toString().trim();
+        });
+      }
+      return false;
+    }
+
+    // EPUB 正文位于 iframe 内：优先用 CSS Custom Highlight API 给文字加 text-decoration 下划线，
+    // 不修改正文 DOM，保证 CFI 在章节重新渲染后仍然可定位；浏览器不支持时回退到 SVG 划线。
+    const EPUB_HIGHLIGHT_NAME = 'ezra-epub-underline';
+
+    function epubSupportsHighlightApi(contents) {
+      const win = contents && contents.window;
+      return !!(win && win.CSS && win.CSS.highlights && typeof win.Highlight === 'function');
+    }
+
+    function injectEpubUnderlineStyle(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      let style = doc.getElementById('ezra-underline-style');
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = 'ezra-underline-style';
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      style.textContent = [
+        '::highlight(' + EPUB_HIGHLIGHT_NAME + ') {',
+        '  background-color: transparent;',
+        '  text-decoration-line: underline;',
+        '  text-decoration-color: ' + (darkMode ? '#ff5a5f' : 'red') + ';',
+        '  text-decoration-thickness: 2px;',
+        '  text-underline-offset: 2px;',
+        '  text-decoration-skip-ink: none;',
+        '}'
+      ].join('\n');
+    }
+
+    // 由 CFI 还原 Range，并用正文文字校验，避免跨章节误匹配
+    function buildEpubHighlightRanges(contents) {
+      const ranges = [];
+      if (!contents || typeof contents.range !== 'function') return ranges;
+      const doc = contents.document;
+      highlights.forEach((item) => {
+        if (item.type !== 'epub' || !item.cfi) return;
+        let range = null;
+        try { range = contents.range(item.cfi); } catch (err) { range = null; }
+        if (!range) return;
+        const start = range.startContainer;
+        if (!start || start.ownerDocument !== doc || !doc.body || !doc.body.contains(start)) return;
+        const actual = range.toString().replace(/\s+/g, '');
+        const expected = String(item.text || '').replace(/\s+/g, '');
+        if (!actual || (expected && actual !== expected)) return;
+        ranges.push(range);
+      });
+      return ranges;
+    }
+
+    function applyEpubUnderlinesToContents(contents) {
+      if (!contents || !epubSupportsHighlightApi(contents)) return;
+      injectEpubUnderlineStyle(contents);
+      const registry = contents.window.CSS.highlights;
+      const ranges = buildEpubHighlightRanges(contents);
+      try {
+        if (ranges.length) registry.set(EPUB_HIGHLIGHT_NAME, new contents.window.Highlight(...ranges));
+        else registry.delete(EPUB_HIGHLIGHT_NAME);
+      } catch (err) {
+        console.warn('EPUB 划线渲染失败', err);
+      }
+    }
+
+    function refreshEpubUnderlines() {
+      if (!rendition || typeof rendition.getContents !== 'function') return;
+      rendition.getContents().forEach((contents) => applyEpubUnderlinesToContents(contents));
+    }
+
+    function addEpubUnderline(item) {
+      if (rendition && typeof rendition.getContents === 'function' &&
+        rendition.getContents().some(epubSupportsHighlightApi)) {
+        refreshEpubUnderlines();
+        return;
+      }
+      if (!rendition || !rendition.annotations || !item.cfi) return;
+      try {
+        rendition.annotations.underline(item.cfi, { id: item.id }, null, 'ezra-epub-ul', {
+          stroke: 'red',
+          'stroke-width': 2,
+          'stroke-opacity': 1,
+          'mix-blend-mode': 'normal'
+        });
+      } catch (err) {
+        console.warn('EPUB 划线渲染失败', err);
+      }
+    }
+
+    // epub.js 0.3.93 的 Annotation.detach 会调用未实现的 view.ununderline/unhighlight，
+    // 这里给每个视图补上移除标记的方法，保证移除划线和章节切换时能正常清理 SVG
+    function patchViewMarkRemoval(view) {
+      if (!view || view.__ezraMarkRemovalPatched) return;
+      view.__ezraMarkRemovalPatched = true;
+      const removeMarks = (store) => (cfiRange) => {
+        const entry = store && store[cfiRange];
+        if (!entry) return;
+        const element = entry.element;
+        (entry.listeners || []).forEach((listener) => {
+          if (typeof listener !== 'function' || !element) return;
+          element.removeEventListener('click', listener);
+          element.removeEventListener('touchstart', listener);
+        });
+        if (entry.mark && view.pane && typeof view.pane.removeMark === 'function') {
+          view.pane.removeMark(entry.mark);
+        } else if (element && element.parentNode) {
+          element.parentNode.removeChild(element);
+        }
+        delete store[cfiRange];
+      };
+      view.ununderline = removeMarks(view.underlines);
+      view.unhighlight = removeMarks(view.highlights);
+      view.unmark = removeMarks(view.marks);
+    }
+
+    // 命中测试：判断点击点是否落在某条划线所在文字的矩形内
+    function findEpubUnderlineAt(contents, x, y) {
+      if (!contents || typeof contents.range !== 'function') return null;
+      const items = highlights.filter((item) => item.type === 'epub');
+      for (let i = items.length - 1; i >= 0; i--) {
+        let range = null;
+        try { range = contents.range(items[i].cfi); } catch (err) { range = null; }
+        if (!range) continue;
+        const rects = range.getClientRects();
+        for (let j = 0; j < rects.length; j++) {
+          const rect = rects[j];
+          if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+            return items[i];
+          }
+        }
+      }
+      return null;
+    }
+
+    function removeEpubUnderline(item) {
+      if (rendition && typeof rendition.getContents === 'function' &&
+        rendition.getContents().some(epubSupportsHighlightApi)) {
+        refreshEpubUnderlines();
+        return;
+      }
+      if (!rendition || !rendition.annotations || !item.cfi) return;
+      try {
+        rendition.annotations.remove(item.cfi, 'underline');
+      } catch (err) {
+        console.warn('EPUB 划线移除失败', err);
+      }
+    }
+
+    function applyEpubUnderlines() {
+      if (rendition && typeof rendition.getContents === 'function' &&
+        rendition.getContents().some(epubSupportsHighlightApi)) {
+        refreshEpubUnderlines();
+        return;
+      }
+      highlights.forEach((item) => {
+        if (item.type === 'epub') addEpubUnderline(item);
+      });
+    }
+
+    // 新章节载入后，把该章节的划线重新写回 Highlight API
+    function setupEpubUnderlineLayer(contents) {
+      if (!contents || !contents.document || !epubSupportsHighlightApi(contents)) return;
+      injectEpubUnderlineStyle(contents);
+      applyEpubUnderlinesToContents(contents);
+      setTimeout(() => applyEpubUnderlinesToContents(contents), 0);
+    }
+
+    function setupEpubHighlightInteractions(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      const showMenu = () => {
+        setTimeout(() => {
+          if (!rendition || !currentRecord || currentRecord.type !== 'epub') return;
+          const selection = contents.window.getSelection();
+          if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+            hideHlMenu();
+            return;
+          }
+          const text = selection.toString();
+          if (!text || !text.trim()) {
+            hideHlMenu();
+            return;
+          }
+          const range = selection.getRangeAt(0);
+          let cfi = null;
+          try { cfi = contents.cfiFromRange(range); } catch (err) { cfi = null; }
+          if (!cfi) {
+            hideHlMenu();
+            return;
+          }
+          const frame = contents.window.frameElement;
+          const frameRect = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+          const rect = range.getBoundingClientRect();
+          pendingHighlight = { type: 'epub', cfi: cfi, text: text.trim() };
+          showHlMenu({
+            left: rect.left + frameRect.left,
+            top: rect.top + frameRect.top,
+            width: rect.width,
+            height: rect.height,
+            bottom: rect.bottom + frameRect.top
+          });
+        }, 10);
+      };
+      doc.addEventListener('mouseup', showMenu);
+      doc.addEventListener('touchend', showMenu, { passive: true });
+      doc.addEventListener('mousedown', () => {
+        hideHlMenu();
+        hideHlRemoveMenu();
+      });
+      // 点击已划线文字：命中测试后弹出「移除」气泡（捕获阶段优先于翻页处理）
+      doc.addEventListener('click', (event) => {
+        if (!rendition || !currentRecord || currentRecord.type !== 'epub') return;
+        const selection = contents.window.getSelection();
+        if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+        const item = findEpubUnderlineAt(contents, event.clientX, event.clientY);
+        if (!item) return;
+        event.stopPropagation();
+        event.preventDefault();
+        suppressClickUntil = Date.now() + 400;
+        const frame = contents.window.frameElement;
+        let x = event.clientX;
+        let y = event.clientY;
+        if (frame) {
+          const frameRect = frame.getBoundingClientRect();
+          x += frameRect.left;
+          y += frameRect.top;
+        }
+        showHlRemoveMenu(x, y, item.id);
+      }, true);
+    }
+
+    function txtSelectionInfo() {
+      if (!currentRecord || currentRecord.type !== 'txt') return null;
+      const content = viewer.querySelector('.txt-content');
+      if (!content) return null;
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+      const range = selection.getRangeAt(0);
+      if (!content.contains(range.startContainer) || !content.contains(range.endContainer)) return null;
+      const pre = document.createRange();
+      pre.selectNodeContents(content);
+      pre.setEnd(range.startContainer, range.startOffset);
+      const start = pre.toString().length;
+      const end = start + range.toString().length;
+      const raw = currentTxtText.slice(start, end);
+      if (!raw.trim()) return null;
+      const leading = raw.length - raw.replace(/^\s+/, '').length;
+      const trailing = raw.length - raw.replace(/\s+$/, '').length;
+      const s = start + leading;
+      const e = Math.max(s, end - trailing);
+      if (e <= s) return null;
+      return { start: s, end: e, text: currentTxtText.slice(s, e), rect: range.getBoundingClientRect() };
+    }
+
+    function showTxtSelectionMenu() {
+      const info = txtSelectionInfo();
+      if (!info) {
+        hideHlMenu();
+        return;
+      }
+      pendingHighlight = { type: 'txt', start: info.start, end: info.end, text: info.text };
+      const rect = info.rect;
+      showHlMenu({ left: rect.left, top: rect.top, width: rect.width, height: rect.height, bottom: rect.bottom });
+    }
+
+    // 根据 href 在目录中查找章节标题；匹配不到时返回空字符串
+    function resolveEpubChapterName(href) {
+      const key = String(href || '').split('#')[0];
+      if (!key) return '';
+      if (epubChapterLabels.has(key)) return epubChapterLabels.get(key);
+      const normalized = key.replace(/^\.?\//, '');
+      const entries = Array.from(epubChapterLabels.entries());
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i][0].replace(/^\.?\//, '') === normalized) return entries[i][1];
+      }
+      return '';
+    }
+
+    // 取当前 EPUB 显示位置对应的章节名：优先 currentLocation()，其次 CFI、当前节
+    function currentEpubChapterName(cfi) {
+      let label = '';
+      if (rendition && typeof rendition.currentLocation === 'function') {
+        try {
+          const location = rendition.currentLocation();
+          const start = location && location.start;
+          label = resolveEpubChapterName(start && start.href);
+        } catch (err) {
+          label = '';
+        }
+      }
+      if (!label && cfi) label = resolveEpubChapterName(epubHrefFromCfi(cfi));
+      if (!label && currentSection) label = resolveEpubChapterName(currentSection.href);
+      return label;
+    }
+
+    // 根据字符偏移量定位 TXT 所属章节标题
+    function txtChapterNameAt(offset) {
+      if (!txtChapters.length && currentTxtText) txtChapters = splitTxtChapters(currentTxtText);
+      const pos = Math.max(0, Number(offset) || 0);
+      for (let i = 0; i < txtChapters.length; i++) {
+        const chapter = txtChapters[i];
+        if (pos >= chapter.start && pos < chapter.end) return String(chapter.title || '').trim();
+      }
+      return '';
+    }
+
+    // 从 CFI 反查 spine 中的 href
+    function epubHrefFromCfi(cfi) {
+      const items = book && book.spine ? (book.spine.spineItems || []) : [];
+      const value = String(cfi || '');
+      let found = null;
+      items.forEach((section) => {
+        const base = section && section.cfiBase;
+        if (!base || value.indexOf(base) !== 0) return;
+        if (!found || base.length > found.base.length) found = { base: base, href: section.href };
+      });
+      return found ? found.href : '';
+    }
+
+    // 为当前书籍中缺少章节名的旧划线补全（取不到时保持为空，导出时回退为「正文」）
+    function backfillChapterNames(getName) {
+      let changed = false;
+      highlights.forEach((item) => {
+        if (!item || String(item.chapterName || '').trim()) return;
+        const name = getName(item);
+        if (!name) return;
+        item.chapterName = name;
+        changed = true;
+      });
+      if (changed) {
+        persistHighlights();
+        renderHighlightList();
+      }
+      return changed;
+    }
+
+    function commitHighlight() {
+      const pending = pendingHighlight;
+      if (!pending || !currentRecord) {
+        hideHlMenu();
+        return;
+      }
+      const duplicate = highlights.some((item) => (
+        pending.type === 'epub'
+          ? item.type === 'epub' && item.cfi === pending.cfi
+          : item.type === 'txt' && item.start === pending.start && item.end === pending.end
+      ));
+      if (!duplicate) {
+        const chapterName = pending.type === 'epub'
+          ? currentEpubChapterName(pending.cfi)
+          : txtChapterNameAt(pending.start);
+        const item = {
+          id: genId(),
+          type: pending.type,
+          text: pending.text,
+          chapterName: chapterName,
+          createdAt: Date.now()
+        };
+        if (pending.type === 'epub') item.cfi = pending.cfi;
+        else {
+          item.start = pending.start;
+          item.end = pending.end;
+        }
+        highlights.push(item);
+        persistHighlights();
+        if (item.type === 'epub') addEpubUnderline(item);
+        else rerenderTxtWithUnderlines();
+        updateHlToggle();
+        renderHighlightList();
+      }
+      clearSelections();
+      hideHlMenu();
+    }
+
+    // 移除划线：红线消失并从 localStorage 中删除对应记录
+    function removeHighlightsByIds(ids) {
+      let changed = false;
+      ids.forEach((id) => {
+        const index = highlights.findIndex((item) => item.id === id);
+        if (index === -1) return;
+        const [item] = highlights.splice(index, 1);
+        if (item.type === 'epub') removeEpubUnderline(item);
+        changed = true;
+      });
+      if (!changed) {
+        hideHlRemoveMenu();
+        return;
+      }
+      persistHighlights();
+      if (currentRecord && currentRecord.type === 'txt') rerenderTxtWithUnderlines();
+      updateHlToggle();
+      renderHighlightList();
+      hideHlRemoveMenu();
+      clearSelections();
+    }
+
+    function buildTxtContent(text, ranges, paged) {
+      const el = document.createElement('div');
+      el.className = 'txt-content' + (paged ? ' paged' : '');
+      const list = (ranges || [])
+        .map((item) => {
+          const start = Math.max(0, Math.min(text.length, Number(item.start)));
+          const end = Math.max(0, Math.min(text.length, Number(item.end)));
+          return { start: start, end: end, ids: item.id ? [item.id] : [] };
+        })
+        .filter((item) => Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start)
+        .sort((a, b) => a.start - b.start || a.end - b.end);
+
+      const merged = [];
+      list.forEach((item) => {
+        const last = merged[merged.length - 1];
+        if (last && item.start <= last.end) {
+          last.end = Math.max(last.end, item.end);
+          item.ids.forEach((id) => {
+            if (!last.ids.includes(id)) last.ids.push(id);
+          });
+        } else {
+          merged.push({ start: item.start, end: item.end, ids: item.ids.slice() });
+        }
+      });
+
+      let cursor = 0;
+      merged.forEach((item) => {
+        if (item.start > cursor) el.appendChild(document.createTextNode(text.slice(cursor, item.start)));
+        const mark = document.createElement('span');
+        mark.className = 'ezra-underline';
+        mark.dataset.hlIds = item.ids.join(',');
+        mark.textContent = text.slice(item.start, item.end);
+        el.appendChild(mark);
+        cursor = item.end;
+      });
+      if (cursor < text.length) el.appendChild(document.createTextNode(text.slice(cursor)));
+      return el;
+    }
+
+    function rerenderTxtWithUnderlines() {
+      if (!currentRecord || currentRecord.type !== 'txt') return;
+      const old = viewer.querySelector('.txt-content');
+      if (!old) return;
+      const paged = readMode === 'page';
+      const page = txtPage;
+      const scrollTop = viewer.scrollTop;
+      const next = buildTxtContent(currentTxtText, highlights.filter((item) => item.type === 'txt'), paged);
+      old.replaceWith(next);
+      if (paged) {
+        applyTxtPageLayout();
+        const pages = txtPageCount();
+        txtPage = Math.min(Math.max(0, page), pages - 1);
+        next.scrollLeft = txtPage * next.clientWidth;
+        txtProgress = pages > 1 ? txtPage / (pages - 1) : 0;
+      } else {
+        viewer.scrollTop = scrollTop;
+      }
+    }
+
+    function formatHlTime(ts) {
+      if (!ts) return '';
+      const date = new Date(ts);
+      const pad = (n) => String(n).padStart(2, '0');
+      return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+        ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+    }
+
+    // 按书籍目录顺序生成「章节名 → 顺序」映射，用于导出时章节排序
+    async function getChapterOrderMap() {
+      const order = new Map();
+      if (!currentRecord) return order;
+      if (currentRecord.type === 'epub') {
+        if (!book || !book.loaded || !book.loaded.navigation) return order;
+        try {
+          const navigation = await book.loaded.navigation;
+          let index = 0;
+          const walk = (items) => {
+            (items || []).forEach((item) => {
+              if (!item) return;
+              const label = String(item.label || '').replace(/\s+/g, ' ').trim();
+              if (label && !order.has(label)) order.set(label, index);
+              index += 1;
+              walk(item.subitems);
+            });
+          };
+          walk(navigation.toc);
+        } catch (err) {
+          /* 目录不可用时按划线创建顺序排列 */
+        }
+        return order;
+      }
+      if (!txtChapters.length && currentTxtText) txtChapters = splitTxtChapters(currentTxtText);
+      txtChapters.forEach((chapter, index) => {
+        const label = String(chapter.title || '').replace(/\s+/g, ' ').trim();
+        if (label && !order.has(label)) order.set(label, index);
+      });
+      return order;
+    }
+
+    function sanitizeFileName(name) {
+      const cleaned = String(name || '').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim();
+      return cleaned || '未命名书籍';
+    }
+
+    function flashExportButton(label, disabled) {
+      hlExport.textContent = label;
+      hlExport.disabled = !!disabled;
+      setTimeout(() => {
+        hlExport.textContent = '导出为 TXT';
+        hlExport.disabled = false;
+      }, 1600);
+    }
+
+    // 章节名兜底：取不到时统一显示「正文」，不暴露未知状态
+    function normalizeChapterLabel(value) {
+      const label = String(value || '').replace(/\s+/g, ' ').trim().replace(/^\[+|\]+$/g, '').trim();
+      return label || '正文';
+    }
+
+    // 导出当前书籍的划线：按章节分组，同章只出现一次章节名
+    function exportHighlightsTxt() {
+      if (hlExport.disabled) return;
+      const record = currentRecord;
+      const items = highlights.filter((item) => item && item.text && String(item.text).trim());
+      if (!record || !items.length) {
+        flashExportButton('暂无划线可导出', true);
+        return;
+      }
+      hlExport.disabled = true;
+
+      getChapterOrderMap().then((orderMap) => {
+        if (currentRecord !== record) {
+          hlExport.disabled = false;
+          return;
+        }
+
+        const groups = new Map();
+        items.forEach((item) => {
+          const name = normalizeChapterLabel(item.chapterName);
+          if (!groups.has(name)) groups.set(name, []);
+          groups.get(name).push(item);
+        });
+
+        // 章节顺序：目录先后 → 其他章节 → 【正文】兜底组
+        const UNKNOWN_POS = 100000;
+        const BODY_POS = 200000;
+        const blocks = Array.from(groups.entries()).map(([name, list]) => {
+          const sorted = list.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+          const pos = name === '正文'
+            ? BODY_POS
+            : (orderMap.has(name) ? orderMap.get(name) : UNKNOWN_POS);
+          return { name: name, list: sorted, pos: pos };
+        });
+        blocks.sort((a, b) => a.pos - b.pos || (a.list[0].createdAt || 0) - (b.list[0].createdAt || 0));
+
+        const chapters = blocks.map((block) => {
+          const lines = ['【' + block.name + '】'];
+          block.list.forEach((item, index) => {
+            if (index > 0) lines.push('');
+            lines.push(String(item.text).replace(/\r\n?/g, '\n').replace(/\s*\n+\s*/g, ' ').trim());
+          });
+          return lines.join('\n');
+        });
+
+        // 同一章节内条目间空一行，不同章节之间空两行
+        const body = chapters.join('\n\n\n').replace(/\n/g, '\r\n');
+        const blob = new Blob(['\uFEFF' + body], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = sanitizeFileName(record.title) + '__拾珍.txt';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        hlExport.disabled = false;
+      }).catch((err) => {
+        console.error(err);
+        flashExportButton('导出失败', true);
+      });
+    }
+
+    function renderHighlightList() {
+      hlList.innerHTML = '';
+      const items = highlights.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'hl-empty';
+        empty.textContent = '还没有划线，选中文字后点击「划线」即可添加';
+        hlList.appendChild(empty);
+        return;
+      }
+      items.forEach((item) => {
+        const entry = document.createElement('button');
+        entry.type = 'button';
+        entry.className = 'hl-item';
+        const textEl = document.createElement('span');
+        textEl.className = 'hl-item-text';
+        textEl.textContent = item.text || '（无文字内容）';
+        const metaEl = document.createElement('span');
+        metaEl.className = 'hl-item-meta';
+        metaEl.textContent = (item.type === 'epub' ? 'EPUB' : 'TXT') + ' · ' + formatHlTime(item.createdAt);
+        entry.appendChild(textEl);
+        entry.appendChild(metaEl);
+        entry.addEventListener('click', () => jumpToHighlight(item));
+        hlList.appendChild(entry);
+      });
+    }
+
+    function toggleHlPanel(show) {
+      const open = typeof show === 'boolean' ? show : hlPanel.hidden;
+      hlPanel.hidden = !open;
+      if (open) {
+        searchPanel.hidden = true;
+        tocPanel.hidden = true;
+        hideHlMenu();
+        hideHlRemoveMenu();
+        renderHighlightList();
+      }
+    }
+
+    function jumpTxtToOffset(offset) {
+      const content = viewer.querySelector('.txt-content');
+      if (!content) return;
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null);
+      let node = null;
+      let remaining = Math.max(0, offset || 0);
+      while (walker.nextNode()) {
+        const current = walker.currentNode;
+        if (remaining <= current.textContent.length) {
+          node = current;
+          break;
+        }
+        remaining -= current.textContent.length;
+      }
+      if (!node) return;
+      const range = document.createRange();
+      range.setStart(node, Math.min(remaining, node.textContent.length));
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      if (readMode === 'page') {
+        const contentRect = content.getBoundingClientRect();
+        const width = content.clientWidth || 1;
+        const x = rect.left - contentRect.left + content.scrollLeft;
+        const pages = txtPageCount();
+        txtPage = Math.min(pages - 1, Math.max(0, Math.floor(x / width)));
+        content.scrollLeft = txtPage * width;
+        txtProgress = pages > 1 ? txtPage / (pages - 1) : 0;
+      } else {
+        const viewerRect = viewer.getBoundingClientRect();
+        viewer.scrollTop = Math.max(0, viewer.scrollTop + rect.top - viewerRect.top - 80);
+      }
+      updateReaderHud();
+    }
+
+    function jumpToHighlight(item) {
+      if (!currentRecord) return;
+      toggleHlPanel(false);
+      hideHlMenu();
+      hideHlRemoveMenu();
+      clearSelections();
+      if (item.type === 'epub') {
+        if (!rendition) return;
+        Promise.resolve(rendition.display(item.cfi)).catch((err) => console.error(err));
+        return;
+      }
+      jumpTxtToOffset(item.start);
+    }
+
+    hlAction.addEventListener('click', commitHighlight);
+    hlRemoveAction.addEventListener('click', () => {
+      if (!pendingRemoveIds) {
+        hideHlRemoveMenu();
+        return;
+      }
+      removeHighlightsByIds(String(pendingRemoveIds).split(',').filter(Boolean));
+    });
+    hlToggle.addEventListener('click', () => {
+      closeReaderMenus();
+      toggleHlPanel(true);
+    });
+    hlClose.addEventListener('click', () => toggleHlPanel(false));
+    hlExport.addEventListener('click', exportHighlightsTxt);
+
+    /* ---------------- 全书搜索 ---------------- */
+
+    function setSearchSummary(text) {
+      if (!text) {
+        searchSummary.hidden = true;
+        searchSummary.textContent = '';
+        return;
+      }
+      searchSummary.hidden = false;
+      searchSummary.textContent = text;
+    }
+
+    function resetSearchUI() {
+      searchSeq += 1;
+      clearTimeout(searchTimer);
+      clearTimeout(searchHitTimer);
+      searchTimer = null;
+      searchInput.value = '';
+      setSearchSummary('');
+      searchResults.innerHTML = '';
+      searchPanel.hidden = true;
+      clearEpubSearchHit();
+    }
+
+    function toggleSearchPanel(show) {
+      const open = typeof show === 'boolean' ? show : searchPanel.hidden;
+      searchPanel.hidden = !open;
+      if (open) {
+        hlPanel.hidden = true;
+        tocPanel.hidden = true;
+        hideHlMenu();
+        hideHlRemoveMenu();
+        if (searchInput.value.trim() && !searchResults.childElementCount) {
+          performSearch(searchInput.value.trim());
+        }
+        searchInput.focus();
+        searchInput.select();
+      }
+    }
+
+    // TXT 没有章节信息，按常见章节标题切分；识别不到标题时按长度分段
+    function isTxtHeading(line) {
+      const text = line.trim();
+      if (!text || text.length > 40) return false;
+      if (/[。！？!?；;，,、]$/.test(text)) return false;
+      return /^第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回卷篇部集]/.test(text)
+        || /^(?:序章|序言|楔子|引子|前言|后记|尾声|终章|番外|外传|正文)/.test(text)
+        || /^(?:chapter|part)\s*[0-9ivxlcdm]+/i.test(text);
+    }
+
+    function chunkTxtText(text) {
+      const chunks = [];
+      let start = 0;
+      let index = 1;
+      while (start < text.length) {
+        let end = Math.min(text.length, start + TXT_SEARCH_CHUNK);
+        if (end < text.length) {
+          const nl = text.indexOf('\n', end);
+          if (nl !== -1 && nl - end < 2000) end = nl + 1;
+        }
+        if (text.slice(start, end).trim()) {
+          chunks.push({ title: '第 ' + index + ' 段', start: start, end: end });
+        }
+        start = end;
+        index += 1;
+      }
+      return chunks;
+    }
+
+    function splitTxtChapters(text) {
+      const chapters = [];
+      let start = 0;
+      let title = '开篇';
+      let pos = 0;
+      let hasHeading = false;
+
+      const push = (end) => {
+        const clamped = Math.min(Math.max(end, start), text.length);
+        if (clamped <= start) return;
+        if (!text.slice(start, clamped).trim()) return;
+        chapters.push({ title: title, start: start, end: clamped });
+      };
+
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (isTxtHeading(line)) {
+          if (pos > start) push(pos);
+          start = pos;
+          title = line.trim();
+          hasHeading = true;
+        }
+        pos += line.length + 1;
+      }
+      push(text.length);
+
+      return hasHeading && chapters.length ? chapters : chunkTxtText(text);
+    }
+
+    function searchTxtBook(query) {
+      const text = currentTxtText;
+      const results = [];
+      if (!text) return results;
+      const queryLower = query.toLowerCase();
+      const textLower = text.toLowerCase();
+      const chapters = splitTxtChapters(text);
+
+      for (let i = 0; i < chapters.length; i++) {
+        const chapter = chapters[i];
+        let from = chapter.start;
+        while (results.length < SEARCH_LIMIT) {
+          const index = textLower.indexOf(queryLower, from);
+          if (index === -1 || index + query.length > chapter.end) break;
+          results.push({
+            type: 'txt',
+            start: index,
+            end: index + query.length,
+            meta: 'TXT · ' + chapter.title
+          });
+          from = index + Math.max(1, query.length);
+        }
+        if (results.length >= SEARCH_LIMIT) break;
+      }
+      return results;
+    }
+
+    async function getEpubChapterLabels() {
+      const map = new Map();
+      if (!book || !book.loaded || !book.loaded.navigation) return map;
+      try {
+        const navigation = await book.loaded.navigation;
+        const walk = (items) => {
+          (items || []).forEach((item) => {
+            if (!item) return;
+            if (item.href) {
+              const key = String(item.href).split('#')[0];
+              if (key && !map.has(key)) map.set(key, String(item.label || '').trim());
+            }
+            walk(item.subitems);
+          });
+        };
+        walk(navigation.toc);
+      } catch (err) {
+        /* 目录不可用时回退为章节序号 */
+      }
+      return map;
+    }
+
+    // 加载并缓存当前书籍的目录标题映射（每本书只解析一次）
+    function loadEpubChapterLabels() {
+      if (!book) return Promise.resolve(new Map());
+      if (!epubLabelsPromise) {
+        const target = book;
+        epubLabelsPromise = getEpubChapterLabels().then((map) => {
+          if (book === target) epubChapterLabels = map;
+          return map;
+        }).catch(() => new Map());
+      }
+      return epubLabelsPromise;
+    }
+
+    function normalizeExcerpt(excerpt) {
+      const text = String(excerpt || '').replace(/\s+/g, ' ').trim();
+      if (!text) return '';
+      return text.length > 220 ? text.slice(0, 220) + '…' : text;
+    }
+
+    // 使用 epub.js 的 Section.find / Section.search 逐节搜索全书
+    async function searchEpubBook(query, seq) {
+      const items = book && book.spine ? (book.spine.spineItems || []) : [];
+      if (!items.length) return [];
+      const labels = await getEpubChapterLabels();
+      if (seq !== searchSeq) return [];
+      const results = [];
+      const seen = new Set();
+
+      for (let i = 0; i < items.length; i++) {
+        if (seq !== searchSeq || !book) return results;
+        const section = items[i];
+        setSearchSummary('搜索中…（' + (i + 1) + '/' + items.length + ' 节，已找到 ' + results.length + ' 处）');
+        try {
+          await section.load();
+          if (seq !== searchSeq) return results;
+          const matches = [];
+          if (typeof section.find === 'function') {
+            try { matches.push.apply(matches, section.find(query)); } catch (err) { /* ignore */ }
+          }
+          if (typeof section.search === 'function') {
+            try { matches.push.apply(matches, section.search(query)); } catch (err) { /* ignore */ }
+          }
+          const label = labels.get(String(section.href || '').split('#')[0]) || ('第 ' + (i + 1) + ' 节');
+          matches.forEach((match) => {
+            if (results.length >= SEARCH_LIMIT) return;
+            if (!match || !match.cfi || seen.has(match.cfi)) return;
+            const excerpt = normalizeExcerpt(match.excerpt);
+            if (!excerpt) return;
+            seen.add(match.cfi);
+            results.push({
+              type: 'epub',
+              cfi: match.cfi,
+              excerpt: excerpt,
+              meta: 'EPUB · ' + label
+            });
+          });
+        } catch (err) {
+          console.warn('EPUB 章节搜索失败：' + (section && section.href), err);
+        }
+        // 释放非当前章节的解析缓存，避免整书搜索占用过多内存
+        if (section !== currentSection && typeof section.unload === 'function') {
+          try { section.unload(); } catch (err) { /* ignore */ }
+        }
+        if (results.length >= SEARCH_LIMIT) break;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      return results;
+    }
+
+    function clearEpubSearchHit() {
+      if (!rendition || typeof rendition.getContents !== 'function') return;
+      rendition.getContents().forEach((contents) => {
+        if (!contents || !contents.document || !epubSupportsHighlightApi(contents)) return;
+        try { contents.window.CSS.highlights.delete(EPUB_SEARCH_HIT); } catch (err) { /* ignore */ }
+      });
+    }
+
+    function injectEpubSearchHitStyle(contents) {
+      const doc = contents.document;
+      let style = doc.getElementById('ezra-search-hit-style');
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = 'ezra-search-hit-style';
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      style.textContent = [
+        '::highlight(' + EPUB_SEARCH_HIT + ') {',
+        '  background-color: rgba(255, 205, 0, 0.55);',
+        '  color: inherit;',
+        '}'
+      ].join('\n');
+    }
+
+    // 跳转到 EPUB 命中位置后，短暂高亮匹配文字（不修改正文 DOM，不影响 CFI）
+    function applyEpubSearchHit(cfi) {
+      if (!rendition || typeof rendition.getContents !== 'function') return;
+      rendition.getContents().forEach((contents) => {
+        if (!contents || !contents.document || !epubSupportsHighlightApi(contents)) return;
+        let range = null;
+        try { range = contents.range(cfi); } catch (err) { range = null; }
+        if (!range) return;
+        injectEpubSearchHitStyle(contents);
+        try {
+          contents.window.CSS.highlights.set(EPUB_SEARCH_HIT, new contents.window.Highlight(range));
+        } catch (err) { /* ignore */ }
+      });
+      clearTimeout(searchHitTimer);
+      searchHitTimer = setTimeout(clearEpubSearchHit, 4000);
+    }
+
+    function appendHighlightedText(container, text, query) {
+      const content = String(text || '');
+      const queryLower = query ? query.toLowerCase() : '';
+      const textLower = queryLower ? content.toLowerCase() : '';
+      if (!queryLower) {
+        container.appendChild(document.createTextNode(content));
+        return;
+      }
+      let from = 0;
+      let guard = 0;
+      while (guard < 20) {
+        const index = textLower.indexOf(queryLower, from);
+        if (index === -1) break;
+        if (index > from) container.appendChild(document.createTextNode(content.slice(from, index)));
+        const mark = document.createElement('mark');
+        mark.textContent = content.slice(index, index + query.length);
+        container.appendChild(mark);
+        from = index + query.length;
+        guard += 1;
+      }
+      if (from < content.length) container.appendChild(document.createTextNode(content.slice(from)));
+    }
+
+    function buildTxtSnippet(start, end) {
+      const text = currentTxtText;
+      const from = Math.max(0, start - 34);
+      const to = Math.min(text.length, end + 34);
+      const wrap = document.createElement('span');
+      if (from > 0) wrap.appendChild(document.createTextNode('…'));
+      const before = text.slice(from, start).replace(/\s+/g, ' ');
+      if (before) wrap.appendChild(document.createTextNode(before));
+      const mark = document.createElement('mark');
+      mark.textContent = text.slice(start, end);
+      wrap.appendChild(mark);
+      const after = text.slice(end, to).replace(/\s+/g, ' ');
+      if (after) wrap.appendChild(document.createTextNode(after));
+      if (to < text.length) wrap.appendChild(document.createTextNode('…'));
+      return wrap;
+    }
+
+    function renderSearchResults(items, query) {
+      searchResults.innerHTML = '';
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'hl-empty';
+        empty.textContent = '没有找到「' + query + '」，换个关键词试试';
+        searchResults.appendChild(empty);
+        return;
+      }
+      items.forEach((item) => {
+        const entry = document.createElement('button');
+        entry.type = 'button';
+        entry.className = 'hl-item search-item';
+        const textEl = document.createElement('span');
+        textEl.className = 'hl-item-text';
+        if (item.type === 'epub') appendHighlightedText(textEl, item.excerpt, query);
+        else textEl.appendChild(buildTxtSnippet(item.start, item.end));
+        const metaEl = document.createElement('span');
+        metaEl.className = 'hl-item-meta';
+        metaEl.textContent = item.meta;
+        entry.appendChild(textEl);
+        entry.appendChild(metaEl);
+        entry.addEventListener('click', () => jumpToSearchResult(item));
+        searchResults.appendChild(entry);
+      });
+    }
+
+    function jumpToSearchResult(item) {
+      if (!item) return;
+      toggleSearchPanel(false);
+      hideHlMenu();
+      hideHlRemoveMenu();
+      clearSelections();
+      if (item.type === 'epub') {
+        if (!rendition) return;
+        Promise.resolve(rendition.display(item.cfi))
+          .then(() => applyEpubSearchHit(item.cfi))
+          .catch((err) => console.error(err));
+        return;
+      }
+      jumpTxtToOffset(item.start);
+    }
+
+    async function performSearch(query) {
+      if (!currentRecord || !readerView.classList.contains('active')) return;
+      const seq = ++searchSeq;
+      clearTimeout(searchTimer);
+      clearTimeout(searchHitTimer);
+      if (!query) {
+        setSearchSummary('');
+        searchResults.innerHTML = '';
+        return;
+      }
+
+      setSearchSummary('搜索中…');
+      searchResults.innerHTML = '';
+      const hint = document.createElement('div');
+      hint.className = 'hl-empty';
+      hint.textContent = '正在搜索全书…';
+      searchResults.appendChild(hint);
+
+      let results = [];
+      try {
+        if (currentRecord.type === 'epub') {
+          results = await searchEpubBook(query, seq);
+        } else {
+          results = searchTxtBook(query);
+        }
+      } catch (err) {
+        console.error(err);
+        if (seq !== searchSeq) return;
+        setSearchSummary('搜索失败：' + (err && err.message ? err.message : err));
+        searchResults.innerHTML = '';
+        return;
+      }
+      if (seq !== searchSeq) return;
+
+      renderSearchResults(results, query);
+      if (!results.length) {
+        setSearchSummary('未找到「' + query + '」');
+      } else {
+        setSearchSummary('共找到 ' + results.length + ' 处' +
+          (results.length >= SEARCH_LIMIT ? '（仅显示前 ' + SEARCH_LIMIT + ' 处）' : ''));
+      }
+    }
+
+    searchToggle.addEventListener('click', () => {
+      closeReaderMenus();
+      toggleSearchPanel(true);
+    });
+    searchClose.addEventListener('click', () => toggleSearchPanel(false));
+    searchInput.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      const query = searchInput.value.trim();
+      if (!query) {
+        searchSeq += 1;
+        setSearchSummary('');
+        searchResults.innerHTML = '';
+        return;
+      }
+      searchTimer = setTimeout(() => performSearch(query), 320);
+    });
+    searchInput.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        performSearch(searchInput.value.trim());
+      } else if (event.key === 'Escape') {
+        toggleSearchPanel(false);
+      }
+    });
+
+    /* ---------------- 目录 ---------------- */
+
+    function toggleTocPanel(show) {
+      const open = typeof show === 'boolean' ? show : tocPanel.hidden;
+      tocPanel.hidden = !open;
+      if (open) {
+        hlPanel.hidden = true;
+        searchPanel.hidden = true;
+        hideHlMenu();
+        hideHlRemoveMenu();
+        renderToc();
+      }
+    }
+
+    function showTocEmpty(message) {
+      const empty = document.createElement('div');
+      empty.className = 'hl-empty';
+      empty.textContent = message;
+      tocList.appendChild(empty);
+    }
+
+    function createTocItem(label, depth, onJump) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'toc-item';
+      item.textContent = label;
+      item.style.paddingLeft = (12 + Math.max(0, depth) * 16) + 'px';
+      if (onJump) item.addEventListener('click', onJump);
+      else item.disabled = true;
+      return item;
+    }
+
+    async function getEpubToc() {
+      if (!book || !book.loaded || !book.loaded.navigation) return [];
+      try {
+        const navigation = await book.loaded.navigation;
+        return navigation && Array.isArray(navigation.toc) ? navigation.toc : [];
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function appendEpubTocItems(items, depth) {
+      (items || []).forEach((item) => {
+        if (!item) return;
+        const label = String(item.label || '').trim() || '未命名章节';
+        tocList.appendChild(createTocItem(label, depth, item.href ? () => jumpToEpubToc(item.href) : null));
+        if (item.subitems && item.subitems.length) appendEpubTocItems(item.subitems, depth + 1);
+      });
+    }
+
+    async function renderToc() {
+      const seq = ++tocSeq;
+      tocList.innerHTML = '';
+      if (!currentRecord) return;
+      if (currentRecord.type === 'epub') {
+        const items = await getEpubToc();
+        if (seq !== tocSeq) return;
+        if (!items.length) {
+          showTocEmpty('本书暂无目录信息');
+          return;
+        }
+        appendEpubTocItems(items, 0);
+        return;
+      }
+      // TXT：沿用按章节标题拆分的结果（标题 + 偏移量），无标题时按长度分段
+      if (!txtChapters.length) txtChapters = splitTxtChapters(currentTxtText);
+      if (!txtChapters.length) {
+        showTocEmpty('本书暂无目录信息');
+        return;
+      }
+      txtChapters.forEach((chapter) => {
+        tocList.appendChild(createTocItem(chapter.title, 0, () => jumpToTxtChapter(chapter.start)));
+      });
+    }
+
+    function closePanelsBeforeJump() {
+      toggleTocPanel(false);
+      hideHlMenu();
+      hideHlRemoveMenu();
+      clearSelections();
+    }
+
+    function jumpToEpubToc(href) {
+      closePanelsBeforeJump();
+      if (!rendition || !href) return;
+      Promise.resolve(rendition.display(href))
+        .then((section) => {
+          if (section) currentSection = section;
+          updateReaderHud();
+        })
+        .catch((err) => console.error(err));
+    }
+
+    function jumpToTxtChapter(offset) {
+      closePanelsBeforeJump();
+      jumpTxtToOffset(offset);
+    }
+
+    tocToggle.addEventListener('click', () => {
+      closeReaderMenus();
+      toggleTocPanel(true);
+    });
+    tocClose.addEventListener('click', () => toggleTocPanel(false));
+
+    document.addEventListener('mousedown', (event) => {
+      if (!hlMenu.contains(event.target)) hideHlMenu();
+      if (!hlRemoveMenu.contains(event.target)) hideHlRemoveMenu();
+    });
+    document.addEventListener('mouseup', (event) => {
+      if (hlMenu.contains(event.target)) return;
+      if (currentRecord && currentRecord.type === 'txt') showTxtSelectionMenu();
+    });
+    document.addEventListener('touchend', () => {
+      if (currentRecord && currentRecord.type === 'txt') setTimeout(showTxtSelectionMenu, 30);
+    }, { passive: true });
+    document.addEventListener('selectionchange', () => {
+      if (!currentRecord || currentRecord.type !== 'txt') return;
+      clearTimeout(txtSelectionTimer);
+      txtSelectionTimer = setTimeout(showTxtSelectionMenu, 260);
+    });
+    // TXT：点击已划线文字时弹出「移除」气泡
+    viewer.addEventListener('click', (event) => {
+      if (!currentRecord || currentRecord.type !== 'txt') return;
+      const target = event.target;
+      const mark = target && target.closest ? target.closest('.ezra-underline') : null;
+      if (!mark) return;
+      showHlRemoveMenu(event.clientX, event.clientY, mark.dataset.hlIds || '');
+    });
+    viewer.addEventListener('scroll', () => {
+      hideHlMenu();
+      hideHlRemoveMenu();
+      if (hudScrollFrame) return;
+      hudScrollFrame = requestAnimationFrame(() => {
+        hudScrollFrame = 0;
+        updateReaderHud();
+      });
+    }, { passive: true });
+    window.addEventListener('resize', () => {
+      hideHlMenu();
+      hideHlRemoveMenu();
+    });
+    updateHlToggle();
+
+    function nextFrame() {
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+
+    function getPagedContent() {
+      return viewer.querySelector('.txt-content.paged');
+    }
+
+    function txtPageCount() {
+      const content = getPagedContent();
+      const el = content || viewer;
+      if (!el.clientWidth) return 1;
+      return Math.max(1, Math.round(el.scrollWidth / el.clientWidth));
+    }
+
+    // 栏宽 = 可视宽度 - 左右内边距，配合 72px 栏间距，翻页步长恰好等于可视宽度
+    function applyTxtPageLayout() {
+      const content = getPagedContent();
+      if (!content) return;
+      const width = Math.max(80, content.clientWidth - 72);
+      content.style.columnWidth = width + 'px';
+    }
+
+    function txtGoPage(delta) {
+      const content = getPagedContent();
+      if (!content) return;
+      const pages = txtPageCount();
+      const target = Math.min(pages - 1, Math.max(0, txtPage + delta));
+      if (target === txtPage) return;
+      txtPage = target;
+      txtProgress = pages > 1 ? txtPage / (pages - 1) : 0;
+      content.scrollLeft = txtPage * content.clientWidth;
+      updateReaderHud();
+    }
+
+    function turnPage(delta) {
+      if (readMode !== 'page' || !currentRecord) return;
+      if (currentRecord.type === 'txt') {
+        txtGoPage(delta);
+        return;
+      }
+      if (!rendition || pageBusy) return;
+      pageBusy = true;
+      Promise.resolve()
+        .then(() => (delta > 0 ? rendition.next() : rendition.prev()))
+        .catch((err) => console.error(err))
+        .finally(() => { pageBusy = false; });
+    }
+
+    // 滑动翻页判定：横向位移必须大于 60px，且横向大于纵向；
+    // 长按划词与已选中文字场景一律不翻页（不限制手势时长，保证快速滑动可用）
+    const SWIPE_MIN_DISTANCE = 60;
+    const MOUSE_IGNORE_AFTER_TOUCH_MS = 1000;
+
+    // 检查顶层文档与 EPUB 章节文档中是否存在非空选区；有选区时禁止翻页
+    function hasSelectedTextForSwipe() {
+      const hasSelection = (win) => {
+        try {
+          const selection = win.getSelection();
+          return !!(selection && !selection.isCollapsed && String(selection).trim());
+        } catch (err) {
+          return false;
+        }
+      };
+      if (hasSelection(window)) return true;
+      try {
+        if (rendition && typeof rendition.getContents === 'function') {
+          const contents = rendition.getContents() || [];
+          for (let i = 0; i < contents.length; i++) {
+            const win = contents[i] && contents[i].window;
+            if (win && hasSelection(win)) return true;
+          }
+        }
+      } catch (err) {
+        /* ignore */
+      }
+      return false;
+    }
+
+    function attachSwipe(target, onSwipe) {
+      let start = null;
+      let dragCleanup = null;
+      let lastTouchAt = 0;
+      const targetDoc = () => (
+        target && target.nodeType === 9
+          ? target
+          : ((target && target.ownerDocument) || document)
+      );
+      const endDrag = () => {
+        if (!dragCleanup) return;
+        dragCleanup();
+        dragCleanup = null;
+      };
+      // 触屏浏览器会在触摸后补发一套鼠标事件，忽略它们避免重复处理
+      const isEmulatedMouse = () => Date.now() - lastTouchAt < MOUSE_IGNORE_AFTER_TOUCH_MS;
+
+      target.addEventListener('touchstart', (event) => {
+        lastTouchAt = Date.now();
+        if (event.touches.length !== 1) { start = null; return; }
+        start = {
+          x: event.touches[0].clientX,
+          y: event.touches[0].clientY,
+          mouse: false
+        };
+      }, { passive: true });
+
+      target.addEventListener('touchend', (event) => {
+        lastTouchAt = Date.now();
+        if (!start || start.mouse) { start = null; return; }
+        const touch = event.changedTouches && event.changedTouches[0];
+        const dx = touch ? touch.clientX - start.x : 0;
+        const dy = touch ? touch.clientY - start.y : 0;
+        start = null;
+        // 1) 已选中文字（长按划词）时禁止翻页
+        if (hasSelectedTextForSwipe()) return;
+        // 2) 横向距离必须大于 60px，微小抖动不翻页
+        if (Math.abs(dx) <= SWIPE_MIN_DISTANCE) return;
+        // 3) 纵向位移大于横向时视为滚动，不翻页
+        if (Math.abs(dx) <= Math.abs(dy)) return;
+        suppressClickUntil = Date.now() + 400;
+        onSwipe(dx < 0 ? 1 : -1);
+      }, { passive: true });
+
+      target.addEventListener('touchcancel', () => { start = null; }, { passive: true });
+
+      // 鼠标拖拽（桌面端），仅在左右翻页模式下启用；
+      // 文字选择优先：只要拖拽产生了选区就不翻页，也绝不清除选区
+      target.addEventListener('mousedown', (event) => {
+        if (event.button !== 0 || readMode !== 'page') return;
+        if (isEmulatedMouse()) return;
+        endDrag();
+        start = {
+          x: event.clientX,
+          y: event.clientY,
+          mouse: true
+        };
+        const dragDoc = targetDoc();
+        const onUp = (e) => {
+          endDrag();
+          if (!start || !start.mouse) return;
+          const dx = e.clientX - start.x;
+          const dy = e.clientY - start.y;
+          start = null;
+          if (hasSelectedTextForSwipe()) return;
+          if (Math.abs(dx) <= SWIPE_MIN_DISTANCE || Math.abs(dx) <= Math.abs(dy)) return;
+          suppressClickUntil = Date.now() + 400;
+          onSwipe(dx < 0 ? 1 : -1);
+        };
+        dragCleanup = () => {
+          dragDoc.removeEventListener('mouseup', onUp);
+        };
+        dragDoc.addEventListener('mouseup', onUp);
+      });
+    }
+
+    function handlePageClickAt(x, width, doc) {
+      if (readMode !== 'page' || !currentRecord) return;
+      if (Date.now() < suppressClickUntil) return;
+      if (!width) return;
+      const selection = doc && doc.getSelection ? doc.getSelection() : null;
+      if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+      const ratio = x / width;
+      if (ratio < 0.3) turnPage(-1);
+      else if (ratio > 0.7) turnPage(1);
+    }
+
+    // epub.js 的正文位于 iframe 内，需在每个章节的文档上注册点击/滑动
+    function setupEpubPageInteractions(contents) {
+      if (!contents || !contents.document) return;
+      const doc = contents.document;
+      attachSwipe(doc, (delta) => turnPage(delta));
+      doc.addEventListener('click', (event) => {
+        const target = event.target;
+        if (target && target.closest && target.closest('a')) return;
+        // 点击已划线文字时不翻页（交给「移除」气泡处理）
+        if (target && target.closest && target.closest('.ezra-epub-ul')) return;
+        if (Date.now() < suppressClickUntil) return;
+        if (hasActiveSelection()) return;
+        if (isReaderMenuOpen()) {
+          closeReaderMenus();
+          return;
+        }
+        // 分页模式下 iframe 可能比可视区域宽，需用 iframe 在页面中的位置换算点击点
+        const viewerRect = viewer.getBoundingClientRect();
+        const win = contents.window;
+        const frame = win && win.frameElement;
+        let screenX = event.clientX;
+        if (frame) screenX = frame.getBoundingClientRect().left + event.clientX;
+        if (readMode !== 'page') {
+          openReaderMenu();
+          return;
+        }
+        const ratio = (screenX - viewerRect.left) / (viewerRect.width || 1);
+        if (ratio >= 0.3 && ratio <= 0.7) {
+          openReaderMenu();
+          return;
+        }
+        handlePageClickAt(screenX - viewerRect.left, viewerRect.width, doc);
+      });
+    }
+
+    // 在渲染层上方叠加左右点击热区，避免依赖 iframe 内部坐标
+    function ensurePageHitZones() {
+      if (!viewer.querySelector('.page-hit')) {
+        ['left', 'right'].forEach((side) => {
+          const zone = document.createElement('div');
+          zone.className = 'page-hit ' + side;
+          zone.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (Date.now() < suppressClickUntil) return;
+            if (hasActiveSelection()) return;
+            if (isReaderMenuOpen()) {
+              closeReaderMenus();
+              return;
+            }
+            turnPage(side === 'left' ? -1 : 1);
+          });
+          zone.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
+          zone.addEventListener('touchend', (event) => event.stopPropagation(), { passive: true });
+          attachSwipe(zone, (delta) => turnPage(delta));
+          viewer.appendChild(zone);
+        });
+      }
+    }
+
+    function onEpubRelocated(location) {
+      if (!location || !location.start || !book) return;
+      const items = book.spine.spineItems || [];
+      const item = items[location.start.index];
+      if (item) currentSection = item;
+      updateReaderHud();
+    }
+
+    function captureReadingState() {
+      if (!currentRecord) return null;
+      if (currentRecord.type === 'epub') {
+        let cfi = null;
+        if (rendition && typeof rendition.currentLocation === 'function') {
+          try {
+            const location = rendition.currentLocation();
+            cfi = location && location.start ? location.start.cfi : null;
+          } catch (err) {
+            cfi = null;
+          }
+        }
+        return { type: 'epub', href: currentSection ? currentSection.href : null, cfi: cfi };
+      }
+      let progress = 0;
+      if (readMode === 'page') {
+        const pages = txtPageCount();
+        progress = pages > 1 ? txtPage / (pages - 1) : 0;
+      } else {
+        const max = viewer.scrollHeight - viewer.clientHeight;
+        progress = max > 0 ? viewer.scrollTop / max : 0;
+      }
+      return { type: 'txt', progress: Math.min(1, Math.max(0, progress)) };
+    }
+
+    async function switchReadMode(mode) {
+      if (mode === readMode) return;
+      const restore = captureReadingState();
+      readMode = mode;
+      saveReadMode(mode);
+      updateModeButtons();
+
+      const record = currentRecord;
+      if (!record || !readerView.classList.contains('active')) return;
+
+      disposeBook();
+      status.textContent = '正在加载…';
+      try {
+        const buffer = await readRecordBuffer(record);
+        await renderBook(record, buffer, restore);
+      } catch (err) {
+        console.error(err);
+        showReaderError(err);
+      }
+    }
+
+    modePageBtn.addEventListener('click', () => switchReadMode('page'));
+    modeScrollBtn.addEventListener('click', () => switchReadMode('scroll'));
+    updateModeButtons();
+
+    function disposeBook() {
+      if (rendition) {
+        try { rendition.destroy(); } catch (err) { /* ignore */ }
+        rendition = null;
+      }
+      if (book) {
+        try { book.destroy(); } catch (err) { /* ignore */ }
+        book = null;
+      }
+      currentSection = null;
+      pageBusy = false;
+      txtPage = 0;
+      txtProgress = 0;
+      currentTxtText = '';
+      txtChapters = [];
+      epubChapterLabels = new Map();
+      epubLabelsPromise = null;
+      tocSeq += 1;
+      tocPanel.hidden = true;
+      tocList.innerHTML = '';
+      resetSearchUI();
+      hideHlMenu();
+      hideHlRemoveMenu();
+      hudChapter.textContent = '';
+      hudProgress.textContent = '';
+      viewer.innerHTML = '';
+      viewer.classList.remove('txt-mode', 'epub-mode', 'page-mode');
+      viewer.classList.add('empty');
+    }
+
+    // 打开失败时给出可见提示，不再只显示空白占位文案（便于平板等设备定位问题）
+    function showReaderError(err) {
+      const message = err && err.message ? err.message : String(err || '未知错误');
+      disposeBook();
+      viewer.classList.remove('empty');
+      viewer.classList.add('reader-error');
+      const box = document.createElement('div');
+      box.className = 'reader-error-box';
+      const title = document.createElement('div');
+      title.className = 'reader-error-title';
+      title.textContent = '打开书籍失败';
+      const detail = document.createElement('p');
+      detail.textContent = message;
+      const hint = document.createElement('p');
+      hint.textContent = '可返回书架后删除该书并重新导入；若为 EPUB，请确认网络能正常加载解析库。';
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.textContent = '返回书架';
+      back.addEventListener('click', () => {
+        closeReaderMenus();
+        disposeBook();
+        currentRecord = null;
+        showShelf();
+      });
+      box.appendChild(title);
+      box.appendChild(detail);
+      box.appendChild(hint);
+      box.appendChild(back);
+      viewer.appendChild(box);
+      status.textContent = '加载失败：' + message;
+    }
+
+    // 左右翻页模式下，点击容器左右两侧或左右滑动翻页；点击中部切换沉浸式菜单
+    viewer.addEventListener('click', (event) => {
+      if (!currentRecord || currentRecord.type !== 'txt') return;
+      const target = event.target;
+      if (target && target.closest && target.closest('.ezra-underline')) return;
+      if (Date.now() < suppressClickUntil) return;
+      if (hasActiveSelection()) return;
+      if (isReaderMenuOpen()) {
+        closeReaderMenus();
+        return;
+      }
+      const rect = viewer.getBoundingClientRect();
+      if (readMode !== 'page') {
+        openReaderMenu();
+        return;
+      }
+      const ratio = (event.clientX - rect.left) / (rect.width || 1);
+      if (ratio >= 0.3 && ratio <= 0.7) {
+        openReaderMenu();
+        return;
+      }
+      handlePageClickAt(event.clientX - rect.left, rect.width, document);
+    });
+    attachSwipe(viewer, (delta) => {
+      if (!currentRecord || currentRecord.type !== 'txt') return;
+      turnPage(delta);
+    });
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (readMode !== 'page' || !currentRecord || currentRecord.type !== 'txt') return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        applyTxtPageLayout();
+        const content = getPagedContent();
+        if (!content) return;
+        const pages = txtPageCount();
+        txtPage = Math.min(pages - 1, Math.round(txtProgress * (pages - 1)));
+        content.scrollLeft = txtPage * content.clientWidth;
+        updateReaderHud();
+      }, 150);
+    });
+
+    // 滚动模式下正文在 iframe 内，滚轮事件不会冒泡到外层容器，这里手动转发
+    function forwardWheel(contents) {
+      if (!contents || !contents.document) return;
+      contents.document.addEventListener('wheel', (event) => {
+        const delta = event.deltaY;
+        if (!delta) return;
+        const step = event.deltaMode === 1
+          ? delta * 16
+          : event.deltaMode === 2 ? delta * viewer.clientHeight : delta;
+        const before = viewer.scrollTop;
+        viewer.scrollTop = before + step;
+        if (viewer.scrollTop !== before) event.preventDefault();
+      }, { passive: false });
+    }
+
+    async function openBook(id) {
+      showReader();
+      resetSearchUI();
+      status.textContent = '正在加载…';
+      disposeBook();
+      currentRecord = null;
+
+      try {
+        const record = await getBook(id);
+        if (!record) throw new Error('书籍数据不存在');
+        currentRecord = record;
+        highlights = loadHighlights(record.id);
+        updateHlToggle();
+        renderHighlightList();
+        const buffer = await readRecordBuffer(record);
+        await renderBook(record, buffer, null);
+      } catch (err) {
+        console.error(err);
+        showReaderError(err);
+      }
+    }
+
+    function hasSpineItem(href) {
+      const items = book && book.spine ? (book.spine.spineItems || []) : [];
+      return items.some((item) => item.href === href);
+    }
+
+    // CDN 兜底：平板网络环境可能拦截首个 CDN，导致 epub.js / JSZip 全局缺失，
+    // 点击 EPUB 时抛错白屏。这里在打开 EPUB 前按顺序尝试备用源。
+    const EPUB_LIB_SOURCES = {
+      JSZip: [
+        'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+        'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js'
+      ],
+      ePub: [
+        'https://unpkg.com/epubjs@0.3.93/dist/epub.min.js',
+        'https://cdnjs.cloudflare.com/ajax/libs/epub.js/0.3.93/epub.min.js'
+      ]
+    };
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('无法加载 ' + src));
+        document.head.appendChild(script);
+      });
+    }
+
+    async function ensureGlobal(name, sources) {
+      if (typeof window[name] === 'function') return;
+      for (let i = 0; i < sources.length; i++) {
+        try {
+          await loadScript(sources[i]);
+          if (typeof window[name] === 'function') return;
+        } catch (err) {
+          /* 尝试下一个备用源 */
+        }
+      }
+      throw new Error(name === 'ePub'
+        ? 'EPUB 解析库加载失败，请检查网络后重试'
+        : 'JSZip 加载失败，请检查网络后重试');
+    }
+
+    async function ensureEpubEngines() {
+      await ensureGlobal('JSZip', EPUB_LIB_SOURCES.JSZip);
+      await ensureGlobal('ePub', EPUB_LIB_SOURCES.ePub);
+    }
+
+    async function renderBook(record, buffer, restore) {
+      if (record.type === 'epub') {
+        await ensureEpubEngines();
+        book = ePub(buffer);
+        viewer.classList.add('epub-mode');
+        viewer.classList.remove('txt-mode');
+        viewer.classList.toggle('page-mode', readMode === 'page');
+
+        // 上下滚动使用 scrolled，左右翻页使用 paginated
+        // spread: 'none' 且 minSpreadWidth 设为极大值：无论容器多宽、书籍元数据是否声明
+        // spread: both，都不会渲染成并排双页，保证永远单页显示
+        rendition = book.renderTo('viewer', {
+          width: '100%',
+          height: '100%',
+          flow: readMode === 'page' ? 'paginated' : 'scrolled',
+          manager: 'default',
+          spread: 'none',
+          minSpreadWidth: 1000000
+        });
+        if (readMode === 'page') {
+          // 书籍元数据自带 spread 时会在 start() 中覆盖设置，这里再次强制，确保始终单页
+          const forceSinglePage = () => rendition.spread('none', 0);
+          forceSinglePage();
+          rendition.on('started', forceSinglePage);
+        } else {
+          rendition.hooks.content.register(forwardWheel);
+        }
+        rendition.hooks.content.register(setupEpubPageInteractions);
+        rendition.hooks.render.register(patchViewMarkRemoval);
+        rendition.hooks.content.register(injectEpubSelectionStyle);
+        rendition.hooks.content.register(injectEpubHudSpacing);
+        rendition.hooks.content.register(injectEpubTheme);
+        rendition.hooks.content.register(setupEpubHighlightInteractions);
+        rendition.hooks.content.register(setupEpubUnderlineLayer);
+        rendition.on('relocated', onEpubRelocated);
+        applyFontSize();
+
+        const target = restore && restore.type === 'epub'
+          ? (restore.cfi || (restore.href && hasSpineItem(restore.href) ? restore.href : null))
+          : null;
+        const section = await rendition.display(target || undefined);
+        currentSection = section || book.spine.first();
+        viewer.classList.remove('empty');
+        if (readMode === 'page') ensurePageHitZones();
+        viewer.scrollTop = 0;
+        viewer.scrollLeft = 0;
+        status.textContent = record.title;
+        updateReaderHud();
+        applyEpubUnderlines();
+        const bookRef = book;
+        loadEpubChapterLabels().then(() => {
+          if (!book || book !== bookRef) return;
+          updateReaderHud();
+          backfillChapterNames((item) => (
+            item.type === 'epub' ? resolveEpubChapterName(epubHrefFromCfi(item.cfi)) : ''
+          ));
+        });
+        return;
+      }
+
+      const decoded = decodeTxt(buffer);
+      if (!decoded.text.trim()) throw new Error('TXT 文件内容为空');
+
+      const paged = readMode === 'page';
+      viewer.classList.add('txt-mode');
+      viewer.classList.remove('epub-mode', 'empty');
+      viewer.classList.toggle('page-mode', paged);
+      currentTxtText = decoded.text;
+      txtChapters = splitTxtChapters(currentTxtText);
+      backfillChapterNames((item) => (item.type === 'txt' ? txtChapterNameAt(item.start) : ''));
+      const content = buildTxtContent(currentTxtText, highlights.filter((item) => item.type === 'txt'), paged);
+      viewer.appendChild(content);
+      if (paged) applyTxtPageLayout();
+      viewer.scrollTop = 0;
+      viewer.scrollLeft = 0;
+      txtPage = 0;
+      txtProgress = 0;
+      status.textContent = record.title + '（' + decoded.encoding + '）';
+
+      await nextFrame();
+      if (paged) {
+        // 多栏分页：每栏一页，按比例恢复阅读位置
+        applyTxtPageLayout();
+        const pages = txtPageCount();
+        const progress = restore && restore.type === 'txt'
+          ? Math.min(1, Math.max(0, restore.progress || 0))
+          : 0;
+        txtPage = Math.min(pages - 1, Math.round(progress * (pages - 1)));
+        txtProgress = pages > 1 ? txtPage / (pages - 1) : 0;
+        content.scrollLeft = txtPage * content.clientWidth;
+      } else if (restore && restore.type === 'txt') {
+        const max = viewer.scrollHeight - viewer.clientHeight;
+        if (max > 0) {
+          viewer.scrollTop = Math.min(1, Math.max(0, restore.progress || 0)) * max;
+        }
+      }
+      updateReaderHud();
+    }
+
+    function decodeTxt(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const encodings = ['utf-8', 'gbk', 'gb18030'];
+
+      for (const encoding of encodings) {
+        try {
+          const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+          return { text: text, encoding: encoding.toUpperCase() };
+        } catch (err) {
+          /* 继续尝试下一种编码 */
+        }
+      }
+
+      return {
+        text: new TextDecoder('utf-8').decode(bytes),
+        encoding: 'UTF-8（容错解码）'
+      };
+    }
+
+    backBtn.addEventListener('click', () => {
+      closeReaderMenus();
+      disposeBook();
+      currentRecord = null;
+      showShelf();
+    });
+
+    /* ---------------- PWA ---------------- */
+
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch((err) => {
+          console.warn('Service Worker 注册失败：' + (err && err.message ? err.message : err));
+        });
+      });
+    }
+
+    loadShelf();
+  </script>
+</body>
+</html>
