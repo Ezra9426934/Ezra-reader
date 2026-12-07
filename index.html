@@ -5,6 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#f5f5f5">
   <meta name="description" content="支持 EPUB / TXT 的本地阅读器，带划线、翻页与夜间模式。">
+  <meta name="application-name" content="Ezra阅读器">
+  <!-- 国产浏览器内核的全屏声明：UC / QQ 等 WebView 生效，其他浏览器会忽略 -->
+  <meta name="full-screen" content="yes">
+  <meta name="x5-fullscreen" content="true">
+  <meta name="x5-page-mode" content="app">
+  <meta name="browsermode" content="application">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -719,6 +725,7 @@
     }
     .rm-back { left: 16px; }
     .rm-search { right: 16px; }
+    .rm-fullscreen { right: 70px; }
     .rm-theme {
       position: absolute;
       right: 20px;
@@ -965,6 +972,14 @@
           <line x1="15.5" y1="15.5" x2="20.5" y2="20.5"></line>
         </svg>
       </button>
+      <button id="fullscreenToggle" type="button" class="rm-top rm-fullscreen" aria-label="全屏阅读" aria-pressed="false" title="全屏阅读">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 9V4h5"></path>
+          <path d="M20 15v5h-5"></path>
+          <path d="M15 4h5v5"></path>
+          <path d="M9 20H4v-5"></path>
+        </svg>
+      </button>
       <button id="themeToggle" type="button" class="rm-theme" aria-label="夜间模式" aria-pressed="false" title="夜间模式">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7Z"></path>
@@ -1072,6 +1087,7 @@
     const modePageBtn = document.getElementById('modePage');
     const modeScrollBtn = document.getElementById('modeScroll');
     const themeToggleBtn = document.getElementById('themeToggle');
+    const fullscreenToggleBtn = document.getElementById('fullscreenToggle');
     const hlToggle = document.getElementById('hlToggle');
     const hlMenu = document.getElementById('hlMenu');
     const hlAction = document.getElementById('hlAction');
@@ -1718,8 +1734,9 @@
       style.textContent = EPUB_SELECTION_CSS;
     }
 
-    // 左上角章节名是悬浮层，为 EPUB 正文预留顶部间距，避免与章节名贴得过近
-    const EPUB_HUD_SPACING_CSS = 'body { padding-top: 18px !important; }';
+    // 左上角章节名是悬浮层，为 EPUB 正文预留足够的顶部间距，
+    // 章节名约占据顶部 31px（14px 偏移 + 约 17px 行高），56px 可确保正文第一行不被遮挡
+    const EPUB_HUD_SPACING_CSS = 'body { padding-top: 56px !important; }';
 
     function injectEpubHudSpacing(contents) {
       if (!contents || !contents.document) return;
@@ -1777,6 +1794,43 @@
       saveDarkMode(darkMode);
       applyTheme();
     });
+
+    /* ---------------- 全屏（浏览器未安装为应用时的兜底） ---------------- */
+
+    function isFullscreenActive() {
+      return !!(document.fullscreenElement || document.webkitFullscreenElement);
+    }
+
+    function updateFullscreenButton() {
+      const active = isFullscreenActive();
+      fullscreenToggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      fullscreenToggleBtn.setAttribute('aria-label', active ? '退出全屏' : '全屏阅读');
+      fullscreenToggleBtn.title = active ? '退出全屏' : '全屏阅读';
+    }
+
+    fullscreenToggleBtn.addEventListener('click', async () => {
+      try {
+        if (isFullscreenActive()) {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          return;
+        }
+        const el = document.documentElement;
+        if (el.requestFullscreen) {
+          await el.requestFullscreen({ navigationUI: 'hide' });
+        } else if (el.webkitRequestFullscreen) {
+          el.webkitRequestFullscreen();
+        } else {
+          alert('当前浏览器不支持全屏显示。请在浏览器菜单里选择“安装应用”或“添加到桌面”，并用支持 PWA 的浏览器打开。');
+        }
+      } catch (err) {
+        alert('进入全屏失败。请在浏览器菜单里选择“安装应用”或“添加到桌面”。');
+      }
+    });
+
+    document.addEventListener('fullscreenchange', updateFullscreenButton);
+    document.addEventListener('webkitfullscreenchange', updateFullscreenButton);
+    updateFullscreenButton();
 
     applyTheme();
     applyFontSize();
@@ -3714,7 +3768,7 @@
 
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js').catch((err) => {
+        navigator.serviceWorker.register('sw.js', { scope: './' }).catch((err) => {
           console.warn('Service Worker 注册失败：' + (err && err.message ? err.message : err));
         });
       });

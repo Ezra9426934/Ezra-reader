@@ -1,5 +1,5 @@
 /* Ezra 阅读器 Service Worker：离线缓存应用外壳与 EPUB 依赖 */
-const CACHE_VERSION = 'ezra-reader-v1';
+const CACHE_VERSION = 'ezra-reader-v2';
 
 const APP_SHELL = [
   './',
@@ -7,7 +7,10 @@ const APP_SHELL = [
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png'
-];
+].map((path) => new URL(path, self.location.href).href);
+
+const INDEX_URL = new URL('./index.html', self.location.href).href;
+const ROOT_URL = new URL('./', self.location.href).href;
 
 // EPUB 解析依赖的 CDN 脚本，安装时尽量预缓存，供离线阅读使用
 const CDN_ASSETS = [
@@ -18,7 +21,18 @@ const CDN_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_VERSION);
-    await cache.addAll(APP_SHELL);
+
+    // 逐个缓存应用外壳，单个文件缺失不会导致整个安装失败
+    await Promise.all(APP_SHELL.map(async (url) => {
+      try {
+        const response = await fetch(url, { cache: 'reload' });
+        if (response && response.ok) {
+          await cache.put(url, response);
+        }
+      } catch (err) {
+        /* 单个资源缓存失败时跳过 */
+      }
+    }));
 
     await Promise.all(CDN_ASSETS.map(async (url) => {
       try {
@@ -61,8 +75,8 @@ self.addEventListener('fetch', (event) => {
         return fresh;
       } catch (err) {
         return (await cache.match(request)) ||
-          (await cache.match('./index.html')) ||
-          (await cache.match('./')) ||
+          (await cache.match(INDEX_URL)) ||
+          (await cache.match(ROOT_URL)) ||
           Response.error();
       }
     })());
