@@ -1,5 +1,5 @@
 /* Ezra 阅读器 Service Worker：离线缓存应用外壳与 EPUB 依赖 */
-const CACHE_VERSION = 'ezra-reader-v2';
+const CACHE_VERSION = 'ezra-reader-v3';
 
 const APP_SHELL = [
   './',
